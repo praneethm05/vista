@@ -1,182 +1,223 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ApiError, useApi, useQuery } from '../lib/api';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { send, useAction, useApi, useQuery } from '../lib/api';
+import { OPEN, STATUS_META, addDays, fmtRange, isoDay, plural, shortDay, todayIso } from '../lib/format';
 import { useMe } from '../lib/me';
-import { countDays, plural, shortDay, todayIso, weekday } from '../lib/format';
-import type { DocMeta, LeaveRequest, LeaveType } from '../lib/types';
-import { Alert, ErrorState, PageHeader, Spinner } from '../components/ui';
+import type { Balance, Blackout, Detail, DocMeta, HalfDay, Holiday, LeaveRequest, LeaveTypes, Preview } from '../lib/types';
+import { Alert, Confirm, Field, Load, PageHeader, PersonLink, Skeleton, Tabs, toast } from '../components/ui';
+import { DateRangePicker } from '../components/DateRangePicker';
 import { DocumentUpload } from '../components/Documents';
 
+const FormSkeleton = () => <Skeleton blocks={['h-[46rem]', 'h-64']} className="grid gap-6 lg:grid-cols-[1.4fr_1fr]" />;
+
 export function ApplyLeave() {
-  const api = useApi();
-  const navigate = useNavigate();
-  const { me, reload: reloadMe } = useMe();
-  const types = useQuery<{ types: LeaveType[]; longLeaveThresholdDays: number }>('/leave-types');
-
-  const [leaveType, setLeaveType] = useState('ANNUAL');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
-  const [reason, setReason] = useState('');
-  const [docs, setDocs] = useState<DocMeta[]>([]);
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [formError, setFormError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  const type = types.data?.types.find((t) => t.code === leaveType);
-  const threshold = types.data?.longLeaveThresholdDays ?? 3;
-  const days = useMemo(() => countDays(fromDate, toDate), [fromDate, toDate]);
-  const isLong = days.calendar > threshold;
-  const needsDoc = !!type && (type.documentAlways || isLong);
-  const balance = me.balances.find((b) => b.code === leaveType);
-  const after = balance?.available != null ? balance.available - days.working : null;
-  const weekendDays = days.calendar - days.working;
-
-  /**
-   * One derived form state drives the summary, the hints and the submit button,
-   * so the UI always explains *why* a request can't be sent yet (same rules as the server).
-   */
-  const blockers: string[] = [];
-  if (fromDate && toDate) {
-    const earliest = new Date(Date.now() - (type?.backdateDays ?? 0) * 86_400_000).toISOString().slice(0, 10);
-    if (toDate < fromDate) blockers.push('The end date is before the start date.');
-    else if (fromDate < earliest) blockers.push(type?.backdateDays ? `${type.label} can start at most ${type.backdateDays} days ago.` : 'The start date is in the past.');
-    else if (days.working === 0) blockers.push(`${days.calendar === 1 ? `${shortDay(fromDate)} is a ${weekday(fromDate)}` : 'These dates are all weekend days'}. Weekends don't use leave, so pick a weekday.`);
-    else if (after !== null && after < 0) blockers.push(`You have ${balance!.available} days of ${balance!.label.toLowerCase()} left, but this needs ${days.working}.`);
-  }
-  if (needsDoc && docs.length === 0 && days.working > 0) blockers.push('Attach a supporting document.');
-  if (reason.trim().length > 0 && reason.trim().length < 3) blockers.push('Add a slightly longer reason.');
-  const formState: 'empty' | 'blocked' | 'ready' =
-    !fromDate || !toDate || !reason.trim() ? (blockers.length ? 'blocked' : 'empty') : blockers.length ? 'blocked' : 'ready';
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setFieldErrors({});
-    setFormError('');
-    setSubmitting(true);
-    try {
-      const created = await api<LeaveRequest>('/leaves', {
-        method: 'POST',
-        body: JSON.stringify({ leaveType, fromDate, toDate, reason, documentIds: docs.map((d) => d._id) }),
-      });
-      reloadMe();
-      navigate(`/leaves/${created._id}`, { state: { justCreated: true } });
-    } catch (err) {
-      const apiErr = err as ApiError;
-      setFieldErrors(apiErr.fields ?? {});
-      setFormError(apiErr.message);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  if (types.loading && !types.data) return <Spinner />;
-  if (types.error) return <ErrorState message={types.error.message} onRetry={types.reload} />;
-
+  const [params] = useSearchParams();
+  const types = useQuery<LeaveTypes>('/leave-types');
+  const day = (k: string) => { const v = params.get(k) ?? ''; return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : ''; };
+  const from = day('from');
+  const to = day('to') >= from ? day('to') : from;
   return (
     <>
-      <PageHeader eyebrow="New request" title="Apply for leave" />
-      <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
-        <form onSubmit={submit} className="card space-y-6 p-5 sm:p-7" noValidate>
-          <fieldset>
-            <legend className="label">Leave type</legend>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {types.data!.types.map((t) => {
-                const b = me.balances.find((x) => x.code === t.code);
-                const active = t.code === leaveType;
-                return (
-                  <button type="button" key={t.code} onClick={() => setLeaveType(t.code)} aria-pressed={active}
-                    className={`rounded-control border p-3 text-left transition ${active ? 'border-brand bg-brand-tint ring-2 ring-brand/15' : 'border-line hover:border-brand/40'}`}>
-                    <p className="text-small font-semibold">{t.label}</p>
-                    <p className="text-tiny text-muted">{b?.available == null ? 'No cap' : `${b.available} left`}</p>
-                  </button>
-                );
-              })}
-            </div>
-            {type && <p className="mt-2 text-small text-muted">{type.description}</p>}
-          </fieldset>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="label" htmlFor="from">From</label>
-              <input id="from" type="date" className="field data" value={fromDate} min={type?.backdateDays ? undefined : todayIso()}
-                onChange={(e) => { setFromDate(e.target.value); if (!toDate || e.target.value > toDate) setToDate(e.target.value); }} required />
-              <p className="mt-1 text-tiny text-muted">{weekday(fromDate)}</p>
-              {fieldErrors.fromDate && <p className="mt-1 text-small text-danger">{fieldErrors.fromDate}</p>}
-            </div>
-            <div>
-              <label className="label" htmlFor="to">To</label>
-              <input id="to" type="date" className="field data" value={toDate} min={fromDate || undefined} onChange={(e) => setToDate(e.target.value)} required />
-              <p className="mt-1 text-tiny text-muted">{weekday(toDate)}</p>
-              {fieldErrors.toDate && <p className="mt-1 text-small text-danger">{fieldErrors.toDate}</p>}
-            </div>
-          </div>
-
-          <div>
-            <label className="label" htmlFor="reason">Reason</label>
-            <textarea id="reason" rows={3} className="field" maxLength={500} placeholder="e.g. Sister's wedding in Mysuru" value={reason} onChange={(e) => setReason(e.target.value)} />
-            <div className="mt-1 flex justify-between text-tiny text-muted">
-              <span className="text-danger">{fieldErrors.reason}</span>
-              <span>{reason.length}/500</span>
-            </div>
-          </div>
-
-          {/* Progressive disclosure: documents only appear when the rules need them */}
-          {needsDoc && (
-            <div className="space-y-3 rounded-card border border-accent/30 bg-accent-tint/50 p-4">
-              <p className="text-small font-semibold text-ink">
-                {type?.documentAlways ? `${type.label} needs a supporting document.` : `More than ${threshold} consecutive days needs a supporting document.`}
-              </p>
-              <DocumentUpload value={docs} onChange={setDocs} />
-              {fieldErrors.documentIds && <p className="text-small text-danger">Please attach at least one document.</p>}
-            </div>
-          )}
-
-          {formError && <Alert>{formError}</Alert>}
-          {formState === 'empty' && <p className="text-small text-muted">Choose your dates and add a reason to continue.</p>}
-          <div className="flex flex-wrap gap-3">
-            <button className="btn-primary" disabled={submitting || formState !== 'ready'}>{submitting ? 'Submitting…' : 'Submit request'}</button>
-            <button type="button" className="btn-ghost" onClick={() => navigate(-1)}>Cancel</button>
-          </div>
-        </form>
-
-        <aside className="card h-fit space-y-4 p-5 sm:p-6 lg:sticky lg:top-24">
-          <p className="eyebrow">Summary</p>
-          {days.calendar === 0 ? (
-            <p className="text-small text-muted">Pick your dates to see how many days this uses and who needs to approve it.</p>
-          ) : (
-            <>
-              <div>
-                <p className="data text-small text-muted">{days.calendar === 1 ? shortDay(fromDate) : `${shortDay(fromDate)} → ${shortDay(toDate)}`}</p>
-                <div className="mt-1 flex items-baseline gap-2">
-                  <span className={`font-display text-[3rem] leading-none ${days.working === 0 ? 'text-muted' : ''}`}>{days.working}</span>
-                  <span className="text-small text-muted">{days.working === 1 ? 'working day' : 'working days'}</span>
-                </div>
-                {weekendDays > 0 && <p className="mt-1 text-tiny text-muted">{plural(weekendDays, 'weekend day')} not counted</p>}
-              </div>
-              {after !== null && days.working > 0 && after >= 0 && (
-                <p className="text-small text-muted">{balance!.label}: <strong className="text-ink">{balance!.available} → {after}</strong> days left after this.</p>
-              )}
-              {days.working > 0 && (
-                <div>
-                  <p className="label">Approval route</p>
-                  <ol className="flex flex-wrap items-center gap-2 text-small">
-                    <li className="rounded-full bg-warning-tint px-3 py-1 font-semibold text-warning">Manager</li>
-                    {isLong && <><li aria-hidden>→</li><li className="rounded-full bg-brand-tint px-3 py-1 font-semibold text-brand">HOD</li></>}
-                  </ol>
-                  {isLong && <p className="mt-2 text-tiny text-muted">Longer than {threshold} consecutive days, so your HOD approves too.</p>}
-                </div>
-              )}
-            </>
-          )}
-          {blockers.length > 0 ? (
-            <ul className="space-y-2" aria-live="polite">
-              {blockers.map((b) => <li key={b} className="rounded-control bg-warning-tint px-3 py-2 text-small font-medium text-warning">{b}</li>)}
-            </ul>
-          ) : formState === 'ready' ? (
-            <p className="rounded-control bg-success-tint px-3 py-2 text-small font-medium text-success" aria-live="polite">Ready to submit.</p>
-          ) : null}
-        </aside>
-      </div>
+      <PageHeader title="Apply for leave" back={{ to: '/leave', label: 'My leave' }} />
+      <Load query={types} skeleton={<FormSkeleton />}>{(t) => <LeaveForm key={`${from}${to}`} rules={t} start={{ leaveType: t.types.some((x) => x.code === params.get('type')) ? params.get('type')! : 'ANNUAL', from, to, halfDay: null, reason: '', docs: [] }} />}</Load>
     </>
+  );
+}
+
+export function EditLeave() {
+  const { id } = useParams();
+  const types = useQuery<LeaveTypes>('/leave-types');
+  const detail = useQuery<Detail>(`/leaves/${id}`);
+  return (
+    <>
+      <PageHeader title="Edit request" back={{ to: `/leaves/${id}`, label: 'Request' }} />
+      <Load query={detail} skeleton={<FormSkeleton />}>
+        {({ request: r, documents }) => (OPEN.includes(r.status) ? (
+          <Load query={types} skeleton={<FormSkeleton />}>{(t) => <LeaveForm rules={t} editing={r} start={{ leaveType: r.leaveType, from: isoDay(r.fromDate), to: isoDay(r.toDate), halfDay: r.halfDay ?? null, reason: r.reason, docs: documents }} />}</Load>
+        ) : <Alert tone="info">This request is already {STATUS_META[r.status].label.toLowerCase()}, so it can no longer be edited.</Alert>)}
+      </Load>
+    </>
+  );
+}
+
+interface Draft { leaveType: string; from: string; to: string; halfDay: HalfDay; reason: string; docs: DocMeta[] }
+
+/** Asks the server what the rules say about these dates, a moment after the last change. */
+function usePreview(d: Draft, requestId?: string) {
+  const api = useApi();
+  const key = d.from && d.to && d.to >= d.from ? JSON.stringify({ leaveType: d.leaveType, fromDate: d.from, toDate: d.to, halfDay: d.halfDay, requestId }) : '';
+  const [state, setState] = useState<{ key: string; data: Preview | null; error: string }>({ key: '', data: null, error: '' });
+  useEffect(() => {
+    if (!key) return;
+    let alive = true;
+    const t = setTimeout(() => {
+      api<Preview>('/leaves/preview', { method: 'POST', body: key }).then((data) => alive && setState({ key, data, error: '' }), (e) => alive && setState({ key, data: null, error: (e as Error).message }));
+    }, 250);
+    return () => { alive = false; clearTimeout(t); };
+  }, [api, key]);
+  const current = !!key && state.key === key;
+  return { preview: current ? state.data : null, error: current ? state.error : '', checking: !!key && !current };
+}
+
+function LeaveForm({ rules, start, editing }: { rules: LeaveTypes; start: Draft; editing?: LeaveRequest }) {
+  const api = useApi();
+  const navigate = useNavigate();
+  const { me } = useMe();
+  const [draft, setDraft] = useState(start);
+  const [leaving, setLeaving] = useState(false);
+  const { busy, error, fields, run } = useAction();
+  const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
+  const { preview, error: previewError, checking } = usePreview(draft, editing?._id);
+  const thisYear = String(me.year);
+  const nextYear = String(me.year + 1);
+  const holidays = [...(useQuery<Holiday[]>(`/holidays?year=${thisYear}&mine=1`).data ?? []), ...(useQuery<Holiday[]>(`/holidays?year=${nextYear}&mine=1`).data ?? [])];
+  const mine = useQuery<LeaveRequest[]>('/leaves/mine').data ?? [];
+  const blackouts = useQuery<Blackout[]>('/blackouts').data ?? [];
+
+  const type = rules.types.find((t) => t.code === draft.leaveType)!;
+  const isRestricted = draft.leaveType === 'RESTRICTED';
+  const earliest = addDays(todayIso(), -type.backdateDays);
+  const min = editing && start.from < earliest ? start.from : earliest;
+  const dirty = JSON.stringify(draft) !== JSON.stringify(start);
+  useEffect(() => {
+    if (!dirty || busy) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty, busy]);
+
+  // Everything still missing, in the order of the form. The same list explains the disabled button.
+  const missing = [
+    !draft.from && 'Choose your dates.',
+    ...(preview?.problems.map((p) => p.message) ?? []),
+    previewError,
+    draft.reason.trim().length < 3 && 'Add a reason (at least 3 characters).',
+    preview?.documentNeeded && !draft.docs.length && `Attach a document. ${preview.documentReason}`,
+    editing && !dirty && 'Change something first.',
+  ].filter(Boolean) as string[];
+  const problems = preview?.problems ?? [];
+  const ready = !missing.length && !!preview;
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!ready || busy) return;
+    run('submit', async () => {
+      const body = { leaveType: draft.leaveType, fromDate: draft.from, toDate: draft.to, halfDay: draft.from === draft.to ? draft.halfDay : null, reason: draft.reason.trim(), documentIds: draft.docs.map((d) => d._id) };
+      const saved = await api<LeaveRequest>(editing ? `/leaves/${editing._id}` : '/leaves', send(editing ? 'PUT' : 'POST', body));
+      toast(editing ? 'Request updated. Approval starts again with your manager.' : saved.status === 'APPROVED' ? 'Approved automatically.' : 'Request sent.');
+      navigate(`/leaves/${saved._id}`, { replace: !!editing });
+    });
+  }
+  const back = editing ? `/leaves/${editing._id}` : '/leave';
+  const optional = holidays.filter((h) => h.optional && h.date >= todayIso());
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
+      <form onSubmit={submit} className="card space-y-7 p-5 sm:p-7" noValidate>
+        {editing && <Alert tone="info">Saving sends the request back to the start: your manager is asked again, even if someone already approved it.</Alert>}
+        <p className="text-tiny text-muted">Fields marked <span className="text-danger">*</span> are required.</p>
+        <fieldset className="min-w-0">
+          <legend className="label">Leave type<span className="text-danger" aria-hidden> *</span></legend>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {rules.types.map((t) => {
+              const b = me.balances.find((x) => x.code === t.code);
+              const active = t.code === draft.leaveType;
+              return (
+                <label key={t.code} className={`cursor-pointer rounded-control border p-3 transition focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-brand ${active ? 'border-brand bg-brand-tint' : 'border-line hover:border-brand/40'}`}>
+                  <input type="radio" name="type" className="sr-only" checked={active} onChange={() => set({ leaveType: t.code, halfDay: null })} />
+                  <span className="block text-small font-semibold">{t.label}</span>
+                  <span className="text-tiny text-muted">{b?.available == null ? 'No yearly limit' : `${plural(b.available, 'day')} left`}</span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-small text-muted">{type.description}</p>
+        </fieldset>
+
+        {isRestricted ? (
+          <fieldset className="min-w-0">
+            <legend className="label">Which holiday?<span className="text-danger" aria-hidden> *</span></legend>
+            {optional.length === 0 ? <p className="text-small text-muted">There are no restricted holidays left in the calendar.</p> : (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {optional.map((h) => (
+                  <label key={h._id} className={`cursor-pointer rounded-control border p-3 text-small transition focus-within:outline-2 focus-within:outline-brand ${draft.from === h.date ? 'border-brand bg-brand-tint' : 'border-line hover:border-brand/40'}`}>
+                    <input type="radio" name="holiday" className="sr-only" checked={draft.from === h.date} onChange={() => set({ from: h.date, to: h.date, halfDay: null })} />
+                    <span className="block font-semibold">{h.name}</span><span className="text-tiny text-muted">{shortDay(h.date)} {h.date.slice(0, 4)}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </fieldset>
+        ) : (
+          <fieldset className="min-w-0 space-y-3">
+            <legend className="sr-only">Dates</legend>
+            <DateRangePicker from={draft.from} to={draft.to} min={min} errors={fields} holidays={holidays.filter((h) => !h.optional)}
+              leave={mine.filter((r) => r._id !== editing?._id && [...OPEN, 'APPROVED'].includes(r.status)).map((r) => ({ from: r.fromDate, to: r.toDate, label: STATUS_META[r.status].label.toLowerCase() }))}
+              blocked={type.protected || type.backdateDays ? [] : blackouts.filter((b) => !b.department || b.department === me.department).map((b) => ({ from: b.from, to: b.to, label: b.name }))}
+              onChange={(from, to) => set({ from, to, ...(from !== to ? { halfDay: null } : {}) })} />
+            {draft.from && draft.from === draft.to && <div className="flex flex-wrap items-center gap-3"><span className="text-small font-semibold">How long?</span><Tabs label="How long" value={draft.halfDay ?? ''} onChange={(v) => set({ halfDay: (v || null) as HalfDay })} tabs={[['', 'Whole day'], ['FIRST', 'Morning'], ['SECOND', 'Afternoon']]} /></div>}
+          </fieldset>
+        )}
+
+        <Field label="Reason" required error={fields.reason} hint={`${draft.reason.length} of 500 characters. Only your approvers can read this.`}>
+          {(f) => <textarea {...f} rows={3} className="field" maxLength={500} placeholder="e.g. Family wedding in Mysuru" value={draft.reason} onChange={(e) => set({ reason: e.target.value })} />}
+        </Field>
+
+        {(preview?.documentNeeded || type.documentAlways || draft.docs.length > 0) && (
+          <div className="space-y-3 rounded-card border border-accent/30 bg-accent-tint/50 p-4">
+            <p className="text-small font-semibold">Supporting document{(preview?.documentNeeded || type.documentAlways) && <span className="text-danger" aria-hidden> *</span>}</p>
+            {preview?.documentReason && <p className="text-small text-muted">{preview.documentReason}</p>}
+            <DocumentUpload value={draft.docs} onChange={(docs) => set({ docs })} />
+          </div>
+        )}
+
+        {error && <Alert>{error.message}</Alert>}
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-3">
+            <button className="btn-primary" disabled={!ready || !!busy} aria-describedby="todo">{busy ? 'Sending…' : editing ? 'Save changes' : 'Submit request'}</button>
+            <button type="button" className="btn-ghost" onClick={() => (dirty ? setLeaving(true) : navigate(back))}>Cancel</button>
+          </div>
+          <div id="todo" aria-live="polite" className="text-small text-muted">
+            {checking ? 'Checking these dates…' : missing.length > 0 && <><p>Before you can {editing ? 'save' : 'submit'}:</p><ul className="ml-4 list-disc">{missing.map((m) => <li key={m}>{m}</li>)}</ul></>}
+          </div>
+        </div>
+      </form>
+      <Summary draft={draft} preview={preview} checking={checking} problems={problems} balance={me.balances.find((b) => b.code === draft.leaveType)} />
+      {leaving && <Confirm title="Leave without sending?" action="Discard" danger cancel="Keep editing" onConfirm={() => navigate(back)} onClose={() => setLeaving(false)}><p>What you entered on this page will be lost.</p></Confirm>}
+    </div>
+  );
+}
+
+function Summary({ draft, preview, checking, problems, balance }: { draft: Draft; preview: Preview | null; checking: boolean; problems: Preview['problems']; balance?: Balance }) {
+  const d = preview?.days;
+  // A range that cannot be sent must not look as if it would use days.
+  const valid = !!preview && problems.length === 0;
+  return (
+    <aside className="card h-fit space-y-5 p-5 sm:p-6 lg:sticky lg:top-24" aria-label="Summary" aria-busy={checking}>
+      <h3>Summary</h3>
+      {!draft.from ? <p className="text-small text-muted">Pick your dates to see how many days this uses and who approves it.</p> : (
+        <div className={checking ? 'opacity-50' : ''}>
+          <p className="text-small font-medium">{fmtRange(draft.from, draft.to || draft.from)}</p>
+          {d && valid && <p className="mt-1 flex items-baseline gap-2"><span className="font-display text-[3rem] leading-none">{d.working}</span><span className="text-small text-muted">working {d.working === 1 ? 'day' : 'days'}</span></p>}
+          {d && (d.weekend > 0 || d.holidays.length > 0) && (
+            <ul className="mt-1 text-tiny text-muted">
+              {d.weekend > 0 && <li>{plural(d.weekend, 'weekend day')} not counted</li>}
+              {d.holidays.map((h) => <li key={h.date}>{h.name}, {shortDay(h.date)}: holiday, not counted</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+      {problems.length > 0 && <ul className="space-y-2">{problems.map((p) => <li key={p.code}><Alert tone="warning">{p.message}</Alert></li>)}</ul>}
+      {valid && balance?.quota != null && preview.balances.map((b) => b.after !== null && (
+        <p key={b.year} className="text-small text-muted">{balance.label} {b.year}: <strong className="text-ink">{b.available} now, {b.after} after this</strong></p>
+      ))}
+      {valid && (
+        <div className="space-y-2">
+          <p className="label mb-0">Who approves</p>
+          <ol className="flex flex-wrap items-center gap-2 text-small">{preview.route.map((p, i) => <li key={p.id} className="flex items-center gap-2">{i > 0 && <span className="text-muted">then</span>}<PersonLink id={p.id} name={p.name} /></li>)}</ol>
+          <p className="text-tiny text-muted">{preview.routeReason}</p>
+        </div>
+      )}
+    </aside>
   );
 }

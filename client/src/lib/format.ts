@@ -1,4 +1,4 @@
-import type { Status } from './types';
+import type { Role, Status } from './types';
 
 export const STATUS_META: Record<Status, { label: string; short: string; className: string; dot: string }> = {
   PENDING_MANAGER: { label: 'Waiting for manager', short: 'With manager', className: 'bg-warning-tint text-warning', dot: 'bg-warning' },
@@ -7,46 +7,49 @@ export const STATUS_META: Record<Status, { label: string; short: string; classNa
   APPROVED: { label: 'Approved', short: 'Approved', className: 'bg-success-tint text-success', dot: 'bg-success' },
   REJECTED: { label: 'Rejected', short: 'Rejected', className: 'bg-danger-tint text-danger', dot: 'bg-danger' },
   CANCELLED: { label: 'Cancelled', short: 'Cancelled', className: 'bg-line/60 text-muted', dot: 'bg-muted' },
+  EXPIRED: { label: 'Expired, not decided in time', short: 'Expired', className: 'bg-line/60 text-muted', dot: 'bg-muted' },
 };
+export const OPEN: Status[] = ['PENDING_MANAGER', 'PENDING_HOD', 'INFO_REQUESTED'];
+export const ROLE_LABEL: Record<Role, string> = { EMPLOYEE: 'Employee', MANAGER: 'Manager', ADMIN: 'Admin · HOD', SYSADMIN: 'System admin' };
 
-export const ACTION_LABEL: Record<string, string> = {
-  SUBMITTED: 'Applied for leave',
-  APPROVED_BY_MANAGER: 'Manager approved · sent to HOD',
-  APPROVED: 'Approved',
-  REJECTED: 'Rejected',
-  INFO_REQUESTED: 'Asked for more information',
-  INFO_PROVIDED: 'Provided more information',
-  CANCELLED: 'Cancelled the request',
-  DOCUMENT_UPLOADED: 'Uploaded a document',
-  WITHDRAWN: 'Took back approved leave',
-  ORG_CHANGED: 'Changed the organisation',
-  SETTINGS_UPDATED: 'Changed leave policy',
-  TEAM_JOIN_REQUESTED: 'Asked to join a team',
-  TEAM_JOIN_ACCEPTED: 'Accepted a team member',
-  TEAM_JOIN_REJECTED: 'Declined a team request',
-};
+/** The organisation works in one time zone, so everyone reads the same clock wherever they are. */
+export const ORG_ZONE = 'Asia/Kolkata';
+const fmt = (o: Intl.DateTimeFormatOptions, timeZone = 'UTC') => new Intl.DateTimeFormat('en-IN', { ...o, timeZone });
+const dayF = fmt({ day: 'numeric', month: 'short' });
+const dayYearF = fmt({ day: 'numeric', month: 'short', year: 'numeric' });
+const shortF = fmt({ weekday: 'short', day: 'numeric', month: 'short' });
+const longF = fmt({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const monthF = fmt({ month: 'long', year: 'numeric' });
+const timeF = fmt({ day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }, ORG_ZONE);
+const isoF = new Intl.DateTimeFormat('en-CA', { timeZone: ORG_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
 
-const dayFmt = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-const dayYearFmt = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-const timeFmt = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+/** Calendar days travel as YYYY-MM-DD or a UTC midnight; both read the same here. */
+export const isoDay = (v: string) => v.slice(0, 10);
+const day = (v: string) => new Date(`${isoDay(v)}T00:00:00Z`);
 
-export const fmtDay = (iso: string) => dayFmt.format(new Date(iso));
+export const fmtDay = (v: string) => dayF.format(day(v));
+export const fmtDayYear = (v: string) => dayYearF.format(day(v));
+export const shortDay = (v: string) => shortF.format(day(v));
+export const longDay = (v: string) => longF.format(day(v));
+export const fmtMonth = (month: string) => monthF.format(day(`${month}-01`));
 export const fmtRange = (from: string, to: string) =>
-  from.slice(0, 10) === to.slice(0, 10) ? dayYearFmt.format(new Date(from)) : `${fmtDay(from)} – ${dayYearFmt.format(new Date(to))}`;
-export const fmtTime = (iso: string) => timeFmt.format(new Date(iso));
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  isoDay(from) === isoDay(to) ? fmtDayYear(from) : from.slice(0, 4) === to.slice(0, 4) ? `${fmtDay(from)} to ${fmtDayYear(to)}` : `${fmtDayYear(from)} to ${fmtDayYear(to)}`;
+export const fmtTime = (iso: string) => `${timeF.format(new Date(iso))} IST`;
+export const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+export const halfDayLabel = (h?: string | null) => (h === 'FIRST' ? 'morning only' : h === 'SECOND' ? 'afternoon only' : '');
 
-const DAY = 86_400_000;
-export function countDays(from: string, to: string) {
-  if (!from || !to || to < from) return { calendar: 0, working: 0 };
-  const a = Date.parse(`${from}T00:00:00Z`), b = Date.parse(`${to}T00:00:00Z`);
-  let working = 0;
-  for (let t = a; t <= b; t += DAY) { const d = new Date(t).getUTCDay(); if (d && d !== 6) working++; }
-  return { calendar: Math.round((b - a) / DAY) + 1, working };
+export const todayIso = () => isoF.format(new Date());
+export const addDays = (iso: string, n: number) => new Date(+day(iso) + n * 86_400_000).toISOString().slice(0, 10);
+export const addMonths = (month: string, n: number) => { const d = day(`${month}-01`); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1)).toISOString().slice(0, 7); };
+export const weekdayIndex = (iso: string) => (day(iso).getUTCDay() + 6) % 7; // Monday first
+export const daysBetween = (a: string, b: string) => Math.round((+day(b) - +day(a)) / 86_400_000);
+
+export function ago(iso: string) {
+  const min = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 24 * 60) return plural(Math.floor(min / 60), 'hour') + ' ago';
+  const d = Math.floor(min / 1440);
+  return d < 14 ? `${plural(d, 'day')} ago` : fmtDayYear(isoF.format(new Date(iso)));
 }
-export const todayIso = () => new Date().toISOString().slice(0, 10);
-
-const weekdayFmt = new Intl.DateTimeFormat('en-IN', { weekday: 'long', timeZone: 'UTC' });
-const shortFmt = new Intl.DateTimeFormat('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
-export const weekday = (iso: string) => (iso ? weekdayFmt.format(new Date(`${iso}T00:00:00Z`)) : '');
-export const shortDay = (iso: string) => shortFmt.format(new Date(`${iso}T00:00:00Z`));
+export const waited = (n: number) => (n <= 0 ? 'since today' : `for ${plural(n, 'day')}`);

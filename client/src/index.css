@@ -55,3 +55,12 @@ h2 { font-size: var(--text-title); }
 @utility field { @apply w-full rounded-control border border-line bg-surface px-3 py-2.5 text-body outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/15;  }
 @utility label { @apply mb-1.5 block text-small font-semibold text-ink;  }
 @utility eyebrow { @apply text-tiny font-semibold uppercase tracking-[0.12em] text-muted;  }
+@utility link { @apply cursor-pointer text-left font-medium text-ink underline decoration-line decoration-2 underline-offset-4 transition hover:text-brand hover:decoration-brand;  }
+@utility chip { @apply inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-tiny font-semibold;  }
+@utility skeleton { @apply animate-pulse rounded-card bg-line/60;  }
+
+h3 { font-weight: 700; }
+dialog { color: inherit; }
+dialog::backdrop { background: rgb(22 18 31 / 0.45); }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
+@media print { .no-print { display: none !important; } }

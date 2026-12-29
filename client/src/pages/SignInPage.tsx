@@ -14,13 +14,12 @@ export function SignInPage() {
         <div className="absolute -bottom-40 -left-24 size-[26rem] rounded-full bg-brand-dark" />
         <div className="relative"><Logo light /></div>
         <div className="relative mt-auto max-w-lg">
-          <p className="eyebrow mb-4 text-white/70">Leave, simplified</p>
-          <h1 className="text-[4.5rem] leading-[0.95]">Hasta la vista,<br />see you soon.</h1>
+                    <h1 className="text-[4.5rem] leading-[0.95]">Hasta la vista,<br />see you soon.</h1>
           <p className="mt-6 max-w-md text-subtitle text-white/80">
             Apply in under a minute. Know exactly where your request is: with your manager, with your HOD, or approved.
           </p>
           <ul className="mt-8 grid grid-cols-3 gap-3 text-small">
-            {['7 leave types', 'Manager → Admin flow', 'Full audit trail'].map((t) => (
+            {['Clear balances', 'Team calendar', 'Full audit trail'].map((t) => (
               <li key={t} className="rounded-control bg-white/10 px-3 py-2.5 font-semibold backdrop-blur">{t}</li>
             ))}
           </ul>
@@ -42,8 +41,7 @@ export function SignInPage() {
           <SignIn routing="hash" withSignUp forceRedirectUrl="/" signUpForceRedirectUrl="/" fallbackRedirectUrl="/" signUpFallbackRedirectUrl="/" appearance={clerkAppearance} />
           <details className="mt-5 rounded-control border border-line bg-surface px-4 py-3 text-small">
             <summary className="flex cursor-pointer list-none items-center gap-2.5 font-semibold text-brand [&::-webkit-details-marker]:hidden">
-              <span aria-hidden className="text-lg leading-none">👋</span>
-              <span>Hey Recruiter, I've made logins for you</span>
+                            <span>Try the demo without signing up</span>
               <span className="ml-auto text-tiny font-medium text-muted">Show</span>
             </summary>
             <table className="mt-3 w-full text-left">
@@ -55,7 +53,7 @@ export function SignInPage() {
             </table>
             <p className="mt-2 text-tiny text-muted">Password for all: <span className="data font-semibold text-ink">Vista#Leave-2026!</span>
               <span className="block">Asked for a verification code? Enter <span className="data font-semibold text-ink">424242</span>.</span>
-              <span className="block">Demo addresses can't receive email, so notifications are only sent to real accounts.</span></p>
+              <span className="block">It is a shared demo: leave actions work and reset every night, company settings are read-only, and no email is ever sent.</span></p>
           </details>
         </div>
       </section>

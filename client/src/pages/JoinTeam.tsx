@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError, useApi, useQuery } from '../lib/api';
 import { useMe } from '../lib/me';
 import { fmtTime } from '../lib/format';
 import type { ManagerOption, TeamRequest } from '../lib/types';
-import { Alert, Avatar, PageHeader, Spinner } from '../components/ui';
+import { Alert, Avatar, PageHeader, Skeleton } from '../components/ui';
 import { ProfileStep } from '../components/ProfileStep';
 
 /** First stop for a new sign-up: find your manager and ask to join their team. */
@@ -12,7 +12,9 @@ export function JoinTeam() {
   const { me, reload: reloadMe } = useMe();
   const existing = useQuery<TeamRequest | null>('/team/join-request');
   const [query, setQuery] = useState('');
-  const managers = useQuery<ManagerOption[]>(`/team/managers?q=${encodeURIComponent(query)}`);
+  const [search, setSearch] = useState('');
+  useEffect(() => { const t = setTimeout(() => setSearch(query.trim()), 250); return () => clearTimeout(t); }, [query]);
+  const managers = useQuery<ManagerOption[]>(`/team/managers?q=${encodeURIComponent(search)}`, { keep: true });
   const [picked, setPicked] = useState<ManagerOption | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -40,12 +42,12 @@ export function JoinTeam() {
 
   return (
     <>
-      <PageHeader eyebrow={`Welcome, ${me.name.split(' ')[0]}`} title="Join your team" />
+      <PageHeader title="Join your team" />
       <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <section className="card space-y-5 p-5 sm:p-7">
           {needsProfile ? <ProfileStep /> : (<>
-          <p className="eyebrow">Step 2 of 2</p>
-          {existing.loading && !existing.data ? <Spinner /> : pending ? (
+          <p className="text-small text-muted">Step 2 of 2</p>
+          {existing.loading && !existing.data ? <Skeleton blocks={['h-16']} /> : pending ? (
             <div className="space-y-4">
               <div className="flex items-center gap-3 rounded-card bg-warning-tint p-4">
                 <span className="size-2.5 animate-pulse rounded-full bg-warning" />
@@ -66,6 +68,7 @@ export function JoinTeam() {
             <input id="mgr" className="field" placeholder="e.g. Meera or VST-0002" value={query} onChange={(e) => { setQuery(e.target.value); setPicked(null); }} autoComplete="off" />
           </div>
           <ul className="max-h-72 space-y-2 overflow-auto" aria-label="Managers">
+            {managers.error && <li><Alert>{managers.error.message}</Alert></li>}
             {managers.data?.length === 0 && <li className="text-small text-muted">No manager matches “{query}”.</li>}
             {managers.data?.map((m) => {
               const active = picked?.id === m.id;
@@ -73,7 +76,7 @@ export function JoinTeam() {
                 <li key={m.id}>
                   <button type="button" onClick={() => setPicked(m)} aria-pressed={active}
                     className={`flex w-full items-center gap-3 rounded-control border p-3 text-left transition ${active ? 'border-brand bg-brand-tint ring-2 ring-brand/15' : 'border-line hover:border-brand/40'}`}>
-                    <Avatar seed={m.email} size={36} />
+                    <Avatar id={m.id} size={36} />
                     <span className="min-w-0 flex-1">
                       <span className="block font-semibold">{m.name}</span>
                       <span className="block truncate text-tiny text-muted">{m.department} · {m.email}</span>
@@ -97,7 +100,7 @@ export function JoinTeam() {
         </section>
 
         <aside className="card h-fit space-y-3 p-5 sm:p-6">
-          <p className="eyebrow">How it works</p>
+          <h3>How it works</h3>
           <ol className="space-y-3 text-small">
             {['Complete your profile.', 'Find your manager and send a request.', 'Your manager accepts you into their team.', 'Apply for leave. Longer leave also goes to the admin (HOD).'].map((t, i) => (
               <li key={t} className="flex gap-3"><span className="grid size-6 shrink-0 place-items-center rounded-full bg-brand text-tiny font-bold text-white">{i + 1}</span>{t}</li>

@@ -7,10 +7,26 @@
     <title>Vista · Leave, simplified</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235c0fd9'/><path d='M8 10l8 13 8-13' stroke='%23ff6300' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
     <link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders:opsz,wght@10..72,100..900&family=Inter:wght@400..700&family=Geist+Mono:wght@400..600&display=swap" rel="stylesheet" />
+    <style>
+      /* Shown before any script loads, in the same place and size as the real header and first cards. */
+      .boot { min-height: 100dvh; background: #f8f6fc; font-family: system-ui, sans-serif; }
+      .boot header { display: flex; align-items: center; height: 65px; padding: 0 24px; background: #fff; border-bottom: 1px solid #e9e4f2; }
+      .boot header b { margin-left: 8px; font-size: 1.3rem; letter-spacing: .02em; text-transform: uppercase; color: #16121f; }
+      .boot main { max-width: 72rem; margin: 0 auto; padding: 32px 24px; }
+      .boot i { display: block; border-radius: 16px; background: #ece7f5; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot" role="status" aria-label="Loading Vista">
+        <header>
+          <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#5c0fd9" /><path d="M8 10l8 13 8-13" stroke="#ff6300" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          <b>Vista</b>
+        </header>
+        <main><i style="width: 240px; height: 44px; margin-bottom: 24px"></i><i style="height: 124px; margin-bottom: 24px"></i><i style="height: 320px"></i></main>
+      </div>
+    </div>
+    <noscript>Vista needs JavaScript to run.</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

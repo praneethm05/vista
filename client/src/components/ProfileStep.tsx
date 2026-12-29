@@ -34,7 +34,7 @@ export function ProfileStep() {
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
       <div>
-        <p className="eyebrow">Step 1 of 2</p>
+        <p className="text-small text-muted">Step 1 of 2</p>
         <h3 className="mt-1">Tell us about you</h3>
         <p className="text-small text-muted">Your manager sees this when you ask to join their team.</p>
       </div>
