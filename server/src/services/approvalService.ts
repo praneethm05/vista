@@ -5,6 +5,8 @@ import { AppError } from '../domain/errors.js';
 import { parseDay } from '../domain/dates.js';
 import type { CurrentUser } from '../auth/user.js';
 import { getBalances } from './balanceService.js';
+import { actsFor } from './delegationService.js';
+import { coverageFor } from './coverageService.js';
 import { record } from './auditService.js';
 import { applyTransition, assertBalance, getVisible } from './leaveService.js';
 import * as notify from '../mail/notifications.js';
@@ -21,17 +23,18 @@ const SORTS = {
 
 export const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const waitingOn = (id: string) => ({
+const waitingOn = (ids: string[]) => ({
   $or: [
-    { managerId: id, status: 'PENDING_MANAGER' },
-    { hodId: id, status: 'PENDING_HOD' },
-    { hodId: id, status: 'PENDING_MANAGER', escalatedAt: { $ne: null } },
+    { managerId: { $in: ids }, status: 'PENDING_MANAGER' },
+    { hodId: { $in: ids }, status: 'PENDING_HOD' },
+    { hodId: { $in: ids }, status: 'PENDING_MANAGER', escalatedAt: { $ne: null } },
   ],
 });
 
 /** One page of requests for this approver: what needs their decision, or everything they can see. */
 export async function queue(user: CurrentUser, query: ApprovalQuery) {
-  const base = query.scope === 'pending' ? waitingOn(user.id) : { $or: [{ managerId: user.id }, { hodId: user.id }] };
+  const ids = [user.id, ...(await actsFor(user.id)).map((d) => d.id)];
+  const base = query.scope === 'pending' ? waitingOn(ids) : { $or: [{ managerId: { $in: ids } }, { hodId: { $in: ids } }] };
   const own = { employeeId: { $ne: user.id } };
   const filter: Record<string, unknown> = { ...base, ...own };
   if (query.q) filter.employeeName = new RegExp(escapeRegex(query.q), 'i');
@@ -47,7 +50,7 @@ export async function queue(user: CurrentUser, query: ApprovalQuery) {
     LeaveRequest.find(filter).sort(sort).skip((query.page - 1) * query.pageSize).limit(query.pageSize).lean(),
     LeaveRequest.countDocuments(filter),
     LeaveRequest.distinct('department', { ...base, ...own }),
-    LeaveRequest.countDocuments({ ...waitingOn(user.id), ...own }),
+    LeaveRequest.countDocuments({ ...waitingOn(ids), ...own }),
   ]);
   const items = await Promise.all((await withProgress(requests as unknown as LeaveRequestDoc[])).map((r) => withInsights(r, user)));
   return { items, total, page: query.page, pageSize: query.pageSize, teams: teams.filter(Boolean).sort(), waiting };
@@ -59,8 +62,11 @@ export async function queue(user: CurrentUser, query: ApprovalQuery) {
  * - teammates (same manager) already off on overlapping dates
  */
 export async function withInsights<T extends LeaveRequestDoc>(request: T, user: CurrentUser) {
-  const [balances, clashes] = await Promise.all([
-    getBalances(request.employeeId, new Date(request.fromDate).getUTCFullYear()),
+  const covering = await actsFor(user.id);
+  const ids = [user.id, ...covering.map((d) => d.id)];
+  const [coverage, balances, clashes] = await Promise.all([
+    coverageFor(request),
+    getBalances(request.employeeId, new Date(request.fromDate).getUTCFullYear(), undefined, new Date(request.fromDate)),
     LeaveRequest.find({
       _id: { $ne: request._id },
       managerId: request.managerId,
@@ -74,15 +80,18 @@ export async function withInsights<T extends LeaveRequestDoc>(request: T, user: 
   ]);
   const balance = balances.find((b) => b.code === request.leaveType);
   const after = balance?.available ?? null; // pending already includes this request
-  const myTurn = (request.status === 'PENDING_MANAGER' && request.managerId === user.id) || (request.status === 'PENDING_HOD' && request.hodId === user.id);
+  const holder = request.status === 'PENDING_MANAGER' ? request.managerId : request.status === 'PENDING_HOD' ? request.hodId : '';
+  const myTurn = request.employeeId !== user.id && ids.includes(holder);
   return {
     ...request,
-    insights: { balance: balance ?? null, balanceAfterApproval: after, teamClashes: clashes },
+    insights: { balance: balance ?? null, balanceAfterApproval: after, teamClashes: clashes, coverage },
     myTurn,
+    /** Set when this person decides in someone else's place. */
+    onBehalfOf: myTurn && holder !== user.id ? covering.find((d) => d.id === holder)?.name ?? null : null,
     canOverride: canOverride(request as never, user.id),
     /** Nothing to read or weigh up: short, no document, nobody else off, enough balance. */
     quickApprove: myTurn && request.status === 'PENDING_MANAGER' && !request.requiresHod
-      && request.documentIds.length === 0 && clashes.length === 0 && (after === null || after >= 0),
+      && request.documentIds.length === 0 && clashes.length === 0 && coverage.level === 'LOW' && (after === null || after >= 0),
   };
 }
 
@@ -94,10 +103,13 @@ export async function act(user: CurrentUser, id: string, input: ActionInput) {
 
 async function actUnlocked(user: CurrentUser, id: string, input: ActionInput) {
   const request = await getVisible(user, id);
-  const next = transition(request as never, input.action, user, input.comment, undefined, input.override);
+  if (request.employeeId === user.id) throw new AppError('SELF_APPROVAL', 403, 'You cannot approve or reject your own leave.');
+  const holder = request.status === 'PENDING_HOD' ? request.hodId : request.managerId;
+  const delegator = holder === user.id ? undefined : (await actsFor(user.id)).find((d) => d.id === holder);
+  const next = transition(request as never, input.action, delegator ?? user, input.comment, undefined, input.override);
   if (next.status === 'APPROVED') await assertBalance(request);
 
-  const override = user.id !== (request.status === 'PENDING_HOD' ? request.hodId : request.managerId);
+  const override = user.id !== holder && !delegator;
   const updated = await applyTransition(request, next, { lastComment: input.comment });
   await record(user, {
     requestId: request._id,
@@ -105,7 +117,7 @@ async function actUnlocked(user: CurrentUser, id: string, input: ActionInput) {
     fromStatus: request.status,
     toStatus: next.status,
     comment: input.comment,
-    meta: override ? { override: true } : {},
+    meta: override ? { override: true } : delegator ? { onBehalfOf: delegator.name } : {},
   });
   await notify.leaveDecided(updated as unknown as LeaveRequestDoc, user.name, input.comment);
   return updated;

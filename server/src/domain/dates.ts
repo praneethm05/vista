@@ -64,6 +64,11 @@ export function breakdown(from: Date, to: Date, holidays: HolidayMap = NO_HOLIDA
   return result;
 }
 
+/** The same breakdown for half a day: only a single working day can be halved. */
+export function halved(days: DayBreakdown): DayBreakdown {
+  return days.working === 1 && days.calendar === 1 ? { ...days, working: 0.5, byYear: [{ ...days.byYear[0], days: 0.5 }] } : days;
+}
+
 /** Inclusive count of working days. This is what gets deducted from the balance. */
 export function workingDays(from: Date, to: Date, holidays: HolidayMap = NO_HOLIDAYS): number {
   return breakdown(from, to, holidays).working;

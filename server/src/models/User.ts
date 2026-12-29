@@ -18,6 +18,10 @@ const userSchema = new Schema(
     managerId: { type: String, default: null, index: true },
     hodId: { type: String, default: null },
     /** Deactivated people cannot sign in; their history stays. */
+    /** First working day; quotas for that year are pro-rata. Empty = here all year. */
+    joinedOn: { type: String, default: null },
+    /** While they are away, someone else may decide in their place. */
+    delegation: { type: { _id: false, toId: String, from: String, to: String }, default: null },
     active: { type: Boolean, default: true },
     /** Email on/off per notification group. In-app notifications are always on. */
     emailPrefs: { type: Map, of: Boolean, default: {} },

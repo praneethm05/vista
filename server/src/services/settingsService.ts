@@ -10,6 +10,10 @@ export interface Policy {
   cancelNoticeDays: number;
   approvalSlaDays: number;
   quotas: Record<string, number | null>;
+  monthlyAccrual: string[];
+  carryForward: Record<string, number>;
+  carryExpiryMonth: number;
+  autoApproveMaxDays: number;
 }
 
 const CACHE_MS = process.env.NODE_ENV === 'test' ? 0 : 15_000;
@@ -28,6 +32,10 @@ export async function getPolicy(): Promise<Policy> {
     cancelNoticeDays: doc?.cancelNoticeDays ?? 2,
     approvalSlaDays: doc?.approvalSlaDays ?? 2,
     quotas,
+    monthlyAccrual: [...(doc?.monthlyAccrual ?? [])],
+    carryForward: { ...((doc?.carryForward ?? {}) as Record<string, number>) },
+    carryExpiryMonth: doc?.carryExpiryMonth ?? 3,
+    autoApproveMaxDays: doc?.autoApproveMaxDays ?? 0,
   };
   cached = { policy, until: Date.now() + CACHE_MS };
   return policy;
@@ -41,6 +49,10 @@ export const settingsSchema = z.object({
     .record(z.string(), z.coerce.number().int().min(0, 'Quota cannot be negative.').max(365, 'At most 365 days.'))
     .refine((q) => Object.keys(q).every((k) => (LEAVE_TYPE_CODES as string[]).includes(k)), 'Unknown leave type.')
     .default({}),
+  monthlyAccrual: z.array(z.enum(LEAVE_TYPE_CODES)).optional(),
+  carryForward: z.partialRecord(z.enum(LEAVE_TYPE_CODES), z.coerce.number().min(0).max(365)).optional(),
+  carryExpiryMonth: z.coerce.number().int().min(1).max(12).optional(),
+  autoApproveMaxDays: z.coerce.number().min(0).max(5, 'At most 5 days.').optional(),
 });
 
 /**

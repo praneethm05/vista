@@ -3,6 +3,7 @@ import { LeaveDocument } from '../models/Document.js';
 import { LeaveRequest } from '../models/LeaveRequest.js';
 import { AppError, notFound } from '../domain/errors.js';
 import type { CurrentUser } from '../auth/user.js';
+import { actsFor } from './delegationService.js';
 import { record } from './auditService.js';
 
 export const ALLOWED_MIME = ['application/pdf', 'image/png', 'image/jpeg'];
@@ -58,7 +59,7 @@ export async function download(user: CurrentUser, id: string) {
   if (!doc) throw notFound('Document');
   if (doc.ownerId !== user.id) {
     const request = doc.requestId ? await LeaveRequest.findById(doc.requestId).lean() : null;
-    const isApprover = request && (request.managerId === user.id || request.hodId === user.id);
+    const isApprover = request && (await isApproverOf(user, request));
     if (!isApprover) throw notFound('Document');
   }
   // Medical certificates are sensitive personal data (DPDP Act): every view is recorded.
@@ -66,6 +67,19 @@ export async function download(user: CurrentUser, id: string) {
   return doc;
 }
 
+/** An approver confirms the document supports the request. */
+export async function verify(user: CurrentUser, id: string) {
+  const doc = Types.ObjectId.isValid(id) ? await LeaveDocument.findById(id).lean() : null;
+  const request = doc?.requestId ? await LeaveRequest.findById(doc.requestId).lean() : null;
+  if (!doc || !request || request.employeeId === user.id || !(await isApproverOf(user, request))) throw notFound('Document');
+  await LeaveDocument.updateOne({ _id: id }, { $set: { verifiedBy: user.name, verifiedAt: new Date() } });
+  await record(user, { requestId: doc.requestId, action: 'DOCUMENT_VERIFIED', meta: { documentId: id, filename: doc.filename } });
+  return { ok: true };
+}
+
+const isApproverOf = async (user: CurrentUser, r: { managerId: string; hodId: string }) =>
+  [user.id, ...(await actsFor(user.id)).map((d) => d.id)].some((x) => x === r.managerId || x === r.hodId);
+
 export async function listMeta(ids: Types.ObjectId[]) {
-  return LeaveDocument.find({ _id: { $in: ids } }).select('filename mimeType size createdAt').lean();
+  return LeaveDocument.find({ _id: { $in: ids } }).select('filename mimeType size createdAt verifiedBy verifiedAt').lean();
 }

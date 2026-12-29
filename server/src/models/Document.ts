@@ -8,6 +8,9 @@ const documentSchema = new Schema(
     filename: { type: String, required: true },
     mimeType: { type: String, required: true },
     size: { type: Number, required: true },
+    /** An approver confirmed they read it and it supports the request. */
+    verifiedBy: { type: String, default: null },
+    verifiedAt: { type: Date, default: null },
     data: { type: Buffer, required: true, select: false },
   },
   { timestamps: true },

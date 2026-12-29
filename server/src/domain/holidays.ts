@@ -8,7 +8,11 @@ export interface HolidaySeed {
   name: string;
   /** Work location it applies to; null = everyone. */
   location: string | null;
+  optional?: boolean;
 }
+
+/** Restricted holidays with a fixed date. Admins add the regional ones their people observe. */
+const OPTIONAL: [string, string][] = [['01-14', 'Makar Sankranti'], ['04-14', 'Ambedkar Jayanti'], ['12-24', 'Christmas Eve'], ['12-31', "New Year's Eve"]];
 
 const EVERY_YEAR: [string, string, string | null][] = [
   ['01-01', "New Year's Day", null],
@@ -30,5 +34,6 @@ export function defaultHolidays(year: number): HolidaySeed[] {
   return [
     ...EVERY_YEAR.map(([day, name, location]) => ({ date: `${year}-${day}`, name, location })),
     ...(FESTIVALS[year] ?? []).map(([day, name]) => ({ date: `${year}-${day}`, name, location: null })),
+    ...OPTIONAL.map(([day, name]) => ({ date: `${year}-${day}`, name, location: null, optional: true })),
   ].sort((a, b) => a.date.localeCompare(b.date));
 }

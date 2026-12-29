@@ -19,7 +19,11 @@ const ROUTES: [Method, string, Permission][] = [
   ['get', '/people', 'people.manage'], ['patch', '/org/x', 'people.manage'], ['get', '/org/invites', 'people.manage'], ['post', '/org/invites', 'people.manage'], ['delete', '/org/invites/x', 'people.manage'],
   ['get', '/departments', 'people.manage'], ['post', '/departments', 'people.manage'], ['patch', '/departments/x', 'people.manage'], ['delete', '/departments/x', 'people.manage'], ['get', '/permissions', 'people.manage'],
   ['post', '/holidays', 'holidays.manage'], ['put', '/holidays/x', 'holidays.manage'], ['delete', '/holidays/x', 'holidays.manage'],
-  ['put', '/settings', 'policy.manage'],
+  ['put', '/settings', 'policy.manage'], ['post', '/settings/simulate', 'policy.manage'], ['put', '/departments/x/staffing', 'people.manage'],
+  ['post', '/balances/adjust', 'people.manage'], ['post', '/org/import', 'people.manage'], ['post', '/org/import/check', 'people.manage'],
+  ['post', '/blackouts', 'holidays.manage'], ['delete', '/blackouts/x', 'holidays.manage'],
+  ['get', '/reports/month', 'reports.view'], ['get', '/reports/month/export', 'reports.view'], ['get', '/closing', 'reports.view'], ['post', '/closing', 'reports.view'],
+  ['get', '/planner', 'leave.apply'], ['put', '/leaves/x/handover', 'leave.apply'], ['get', '/me/delegation', 'approvals.decide'], ['put', '/me/delegation', 'approvals.decide'], ['post', '/documents/x/verify', 'approvals.decide'],
   ['get', '/audit', 'audit.view'], ['get', '/audit/export', 'audit.view'],
 ];
 

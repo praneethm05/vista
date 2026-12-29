@@ -4,6 +4,7 @@ import { Notification } from '../models/Notification.js';
 import type { LeaveRequestDoc } from '../models/LeaveRequest.js';
 import { getLeaveType, type LeaveTypeCode } from '../domain/leaveTypes.js';
 import { SYSTEM, record } from '../services/auditService.js';
+import { delegateOf } from '../services/delegationService.js';
 import { appUrl, sendEmail } from './mailService.js';
 import type { EmailContent } from './template.js';
 
@@ -34,7 +35,7 @@ const rows = (r: LeaveRequestDoc): [string, string][] => [
 ];
 
 interface Message {
-  kind: 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'INFO' | 'REMINDER' | 'ESCALATION' | 'EXPIRED' | 'TEAM' | 'POLICY';
+  kind: 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'INFO' | 'REMINDER' | 'ESCALATION' | 'EXPIRED' | 'TEAM' | 'POLICY' | 'DIGEST';
   group: EmailGroup;
   title: string;
   body: string;
@@ -42,6 +43,13 @@ interface Message {
   subject: string;
   email: Omit<EmailContent, 'title' | 'cta'> & { title?: string; cta: string };
   requestId?: Types.ObjectId;
+}
+
+/** The approver, and whoever is deciding in their place today. */
+async function tellApprover(userId: string, m: Message) {
+  await tell(userId, m);
+  const delegate = await delegateOf(userId).catch(() => null);
+  if (delegate) await tell(delegate, m);
 }
 
 /** Never throws: telling someone about a leave action must not undo the action. */
@@ -67,7 +75,7 @@ export async function emailOnly(to: { name: string; email: string }, subject: st
 
 export async function leaveSubmitted(r: LeaveRequestDoc, edited = false) {
   const verb = edited ? 'changed their request for' : 'requested';
-  await tell(r.managerId, {
+  await tellApprover(r.managerId, {
     kind: 'SUBMITTED', group: 'approvals', requestId: r._id, link: `/approvals/${r._id}`,
     title: `${r.employeeName} ${verb} ${typeLabel(r).toLowerCase()}`, body: `${range(r)} · ${days(r)}`,
     subject: `${r.employeeName} ${verb} ${days(r)} off`,
@@ -92,7 +100,7 @@ export async function leaveDecided(r: LeaveRequestDoc, actorName: string, commen
         status: { label: 'With HOD', tone: 'hod' }, rows: rows(r), quote, cta: 'Track request',
       },
     });
-    await tell(r.hodId, {
+    await tellApprover(r.hodId, {
       kind: 'SUBMITTED', group: 'approvals', requestId: r._id, link: `/approvals/${r._id}`,
       title: `${r.employeeName}'s leave needs your final approval`, body: `${range(r)} · ${days(r)} · approved by ${actorName}`,
       subject: `${r.employeeName}'s leave needs final approval`,
@@ -118,7 +126,7 @@ export async function leaveDecided(r: LeaveRequestDoc, actorName: string, commen
 }
 
 export async function infoProvided(r: LeaveRequestDoc, reply: string) {
-  await tell(r.status === 'PENDING_HOD' ? r.hodId : r.managerId, {
+  await tellApprover(r.status === 'PENDING_HOD' ? r.hodId : r.managerId, {
     kind: 'INFO', group: 'approvals', requestId: r._id, link: `/approvals/${r._id}`,
     title: `${r.employeeName} replied to your question`, body: `“${reply.slice(0, 120)}”`, subject: `${r.employeeName} replied to your question`,
     email: { preheader: reply.slice(0, 90), eyebrow: 'Needs your decision', intro: 'The request is back in your queue.', status: { label: 'Waiting for you', tone: 'pending' }, rows: rows(r), quote: { by: r.employeeName, text: reply }, cta: 'Review request' },
@@ -126,7 +134,7 @@ export async function infoProvided(r: LeaveRequestDoc, reply: string) {
 }
 
 export async function reminder(r: LeaveRequestDoc) {
-  await tell(r.status === 'PENDING_HOD' ? r.hodId : r.managerId, {
+  await tellApprover(r.status === 'PENDING_HOD' ? r.hodId : r.managerId, {
     kind: 'REMINDER', group: 'reminders', requestId: r._id, link: `/approvals/${r._id}`,
     title: `Reminder: ${r.employeeName} is waiting for your decision`, body: `${typeLabel(r)} · ${range(r)}`, subject: `Reminder: ${r.employeeName}'s leave request`,
     email: { preheader: `${typeLabel(r)} · ${range(r)}`, eyebrow: 'Reminder', intro: `${r.employeeName} asked us to remind you about this request.`, status: { label: 'Waiting for you', tone: 'pending' }, rows: rows(r), cta: 'Review request' },
@@ -151,6 +159,34 @@ export async function expired(r: LeaveRequestDoc) {
     kind: 'EXPIRED', group: 'decisions', requestId: r._id, link: `/leaves/${r._id}`,
     title: 'Your request expired without a decision', body: `${range(r)} · the days are back in your balance`, subject: 'Your leave request expired',
     email: { preheader: range(r), eyebrow: 'Leave update', intro: 'The start date passed before anyone decided, so this request is closed and the days are back in your balance. If you did take this time off, please talk to your manager.', status: { label: 'Expired', tone: 'neutral' }, rows: rows(r), cta: 'View request' },
+  });
+}
+
+/** Low-risk leave approved by the rule: the employee hears the result, the manager is kept informed. */
+export async function autoApproved(r: LeaveRequestDoc) {
+  await leaveDecided(r, 'Vista', '');
+  await tell(r.managerId, {
+    kind: 'TEAM', group: 'team', requestId: r._id, link: `/approvals/${r._id}`,
+    title: `${r.employeeName}'s leave was approved automatically`, body: `${range(r)} · ${days(r)} · nobody else is off`, subject: `Approved automatically: ${r.employeeName}`,
+    email: { preheader: range(r), eyebrow: 'Team update', intro: 'This was short, ordinary leave with nobody else in the team away, so the leave policy approved it. There is nothing for you to do.', status: { label: 'Approved', tone: 'approved' }, rows: rows(r), cta: 'View request' },
+  });
+}
+
+export async function covering(coverId: string, r: LeaveRequestDoc, items: string[]) {
+  await tell(coverId, {
+    kind: 'TEAM', group: 'team', requestId: r._id, link: '/calendar',
+    title: `${r.employeeName} asked you to cover for them`, body: `${range(r)}${items.length ? ` · ${items.join('; ')}`.slice(0, 200) : ''}`, subject: `You are covering for ${r.employeeName}`,
+    email: { preheader: range(r), eyebrow: 'Handover', intro: `${r.employeeName} named you as their cover while they are away.`, rows: [['Dates', range(r)], ...items.map((t, i): [string, string] => [`Task ${i + 1}`, t])], cta: 'Open the calendar' },
+  });
+}
+
+/** One morning message instead of many: what is waiting and who is out. */
+export async function digest(userId: string, waiting: number, late: number, off: string[]) {
+  const title = `${waiting} leave request${waiting === 1 ? ' is' : 's are'} waiting for you`;
+  const body = [late ? `${late} past the deadline` : '', off.length ? `Off today: ${off.join(', ')}` : 'Everyone is in today'].filter(Boolean).join(' · ');
+  await tell(userId, {
+    kind: 'DIGEST', group: 'reminders', link: '/approvals', title, body, subject: title,
+    email: { preheader: body, eyebrow: 'Your day', intro: body, cta: 'Open approvals' },
   });
 }
 

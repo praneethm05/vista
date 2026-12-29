@@ -39,8 +39,8 @@ export async function timeline(requestId: Types.ObjectId | string) {
   });
 }
 
-interface Meta { before?: Record<string, unknown>; after?: Record<string, unknown>; target?: string; targetId?: string; override?: boolean; to?: string; status?: string; subject?: string; employeeName?: string; managerName?: string; filename?: string }
-const labelOf = (action: string, meta: Meta) => actionLabel(action) + (meta.override ? ' (HOD override)' : '');
+interface Meta { before?: Record<string, unknown>; after?: Record<string, unknown>; target?: string; targetId?: string; override?: boolean; auto?: boolean; onBehalfOf?: string; to?: string; status?: string; subject?: string; employeeName?: string; managerName?: string; filename?: string }
+const labelOf = (action: string, meta: Meta) => actionLabel(action) + (meta.override ? ' (HOD override)' : meta.auto ? ' automatically (low risk)' : meta.onBehalfOf ? ` for ${meta.onBehalfOf}` : '');
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -129,7 +129,10 @@ export async function search(viewer: CurrentUser, query: AuditQuery) {
 const EXPORT_LIMIT = 5000;
 const stamp = new Intl.DateTimeFormat('en-GB', { timeZone: ORG_TIME_ZONE, year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
 /** Quoted, and never starting with a character a spreadsheet would run as a formula. */
-const cell = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
+const cell = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) && !/^-?\d+(\.\d+)?$/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
+
+/** Rows to a CSV file that opens correctly in Excel. */
+export const csv = (rows: string[][]) => '\uFEFF' + rows.map((l) => l.map(cell).join(',')).join('\r\n');
 
 export async function exportCsv(viewer: CurrentUser, query: AuditQuery) {
   const rows = await view(viewer, await fetchLogs(await filterFor(viewer, query), 0, EXPORT_LIMIT));
@@ -139,5 +142,5 @@ export async function exportCsv(viewer: CurrentUser, query: AuditQuery) {
     stamp.format(r.at), r.actorName, ROLE_LABELS[r.actorRole] ?? '', r.label, r.about, r.from ?? '', r.to ?? '',
     r.changes.map((c) => `${c.field}: ${c.before || 'none'} → ${c.after || 'none'}`).join('; '), r.commentHidden ? 'Hidden' : r.comment,
   ]);
-  return '\uFEFF' + [header, ...lines].map((l) => l.map(cell).join(',')).join('\r\n');
+  return csv([header, ...lines]);
 }

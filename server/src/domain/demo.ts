@@ -30,6 +30,6 @@ export function demoProfile(d: (typeof DEMO_LOGINS)[number], ids: Record<string,
   const line = { sysadmin: [null, null], admin: [null, null], manager: [ids.admin, ids.admin], employee: [ids.manager, ids.admin] }[d.key];
   return {
     name: `${d.firstName} ${d.lastName}`, email: demoEmail(d.key), role: d.role, employeeCode: d.code, department: d.department,
-    jobTitle: d.jobTitle, location: 'Bengaluru', phone: '', active: true, emailPrefs: {}, managerId: line[0], hodId: line[1],
+    jobTitle: d.jobTitle, location: 'Bengaluru', phone: '', active: true, emailPrefs: {}, delegation: null, joinedOn: null, managerId: line[0], hodId: line[1],
   };
 }

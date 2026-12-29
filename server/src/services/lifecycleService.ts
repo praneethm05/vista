@@ -42,3 +42,17 @@ export async function sweepOverdue(now = new Date()) {
   }
   return { expired, escalated };
 }
+
+/** The morning summary for everyone who has something to decide. */
+export async function sendDigests() {
+  const today = orgToday();
+  const open = (await LeaveRequest.find({ status: { $in: ['PENDING_MANAGER', 'PENDING_HOD'] } }).lean()) as unknown as LeaveRequestDoc[];
+  const waiting = await withProgress(open);
+  const approvers = [...new Set(waiting.map((r) => r.progress.next!.id))];
+  for (const id of approvers) {
+    const mine = waiting.filter((r) => r.progress.next!.id === id);
+    const off = await LeaveRequest.distinct('employeeName', { managerId: id, status: 'APPROVED', fromDate: { $lte: today }, toDate: { $gte: today } });
+    await notify.digest(id, mine.length, mine.filter((r) => r.progress.sla === 'LATE').length, off);
+  }
+  return approvers.length;
+}

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
+import { requirePermission } from '../auth/requireAuth.js';
 import * as documents from '../services/documentService.js';
 
 export const documentsRouter = Router();
@@ -7,6 +8,10 @@ const uploadOne = multer({ storage: multer.memoryStorage(), limits: { fileSize: 
 
 documentsRouter.post('/', uploadOne, async (req, res) => {
   res.status(201).json(await documents.upload(req.user!, req.file));
+});
+
+documentsRouter.post('/:id/verify', requirePermission('approvals.decide'), async (req, res) => {
+  res.json(await documents.verify(req.user!, String(req.params.id)));
 });
 
 documentsRouter.get('/:id', async (req, res) => {

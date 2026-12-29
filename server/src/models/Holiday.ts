@@ -5,6 +5,8 @@ const holidaySchema = new Schema(
   {
     date: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
     name: { type: String, required: true },
+    /** Restricted (optional) holidays are working days unless you take one of your restricted-holiday days. */
+    optional: { type: Boolean, default: false },
     location: { type: String, default: null },
   },
   { timestamps: true },

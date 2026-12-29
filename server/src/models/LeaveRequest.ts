@@ -25,6 +25,10 @@ const leaveRequestSchema = new Schema(
     stage: { type: String, enum: ['MANAGER', 'HOD'], required: true },
     /** Latest approver comment, shown on the employee's list. Full history lives in AuditLog. */
     lastComment: { type: String, default: '' },
+    /** Only for a single day: which half is off. */
+    halfDay: { type: String, enum: ['FIRST', 'SECOND', null], default: null },
+    /** Who covers and what they need to know. */
+    handover: { type: { _id: false, coverId: String, coverName: String, items: [{ _id: false, text: String, done: Boolean }] }, default: null },
     /** Working days per calendar year, for leave that crosses New Year. Older requests don't have it. */
     yearSplit: { type: [{ _id: false, year: Number, days: Number }], default: [] },
     /** Weekday holidays inside the range when it was submitted. */
@@ -46,10 +50,11 @@ leaveRequestSchema.index({ hodId: 1, status: 1 });
 
 type Fields = InferSchemaType<typeof leaveRequestSchema>;
 /** A plain (lean) leave request. */
-export type LeaveRequestDoc = Omit<Fields, 'yearSplit' | 'holidays' | 'documentIds'> & {
+export type LeaveRequestDoc = Omit<Fields, 'yearSplit' | 'holidays' | 'documentIds' | 'handover'> & {
   _id: Types.ObjectId;
   documentIds: Types.ObjectId[];
   yearSplit: { year: number; days: number }[];
   holidays: { date: string; name: string }[];
+  handover?: { coverId: string; coverName: string; items: { text: string; done: boolean }[] } | null;
 };
 export const LeaveRequest = model('LeaveRequest', leaveRequestSchema);

@@ -1,17 +1,22 @@
 import { Types } from 'mongoose';
 import { LeaveRequest, type LeaveRequestDoc } from '../models/LeaveRequest.js';
 import { AppError, notFound } from '../domain/errors.js';
-import { addDays, breakdown, calendarDays, orgToday, parseDay } from '../domain/dates.js';
+import { Blackout } from '../models/Blackout.js';
+import { User } from '../models/User.js';
+import { z } from 'zod';
+import { actsFor } from './delegationService.js';
+import { coverageFor } from './coverageService.js';
+import { addDays, breakdown, calendarDays, formatDay, halved, isWeekend, orgToday, parseDay } from '../domain/dates.js';
 import { getLeaveType, isLongLeave, needsDocument, type LeaveTypeCode } from '../domain/leaveTypes.js';
 import { ACTIVE_STATUSES, label, transition, type Status, type Stage } from '../domain/workflow.js';
 import type { CreateLeaveInput, PreviewInput, RespondInput } from '../domain/schemas.js';
 import type { CurrentUser } from '../auth/user.js';
 import { getBalances } from './balanceService.js';
-import { record, timeline } from './auditService.js';
+import { SYSTEM, record, timeline } from './auditService.js';
 import { assertOwned, linkToRequest, listMeta } from './documentService.js';
 import { withEmployeeLock } from './lockService.js';
 import { getPolicy } from './settingsService.js';
-import { holidayMap } from './holidayService.js';
+import { holidayMap, optionalHolidays } from './holidayService.js';
 import { resolveApprovers } from './approverService.js';
 import { REMINDER_GAP_MS, withProgress } from './progressService.js';
 import * as notify from '../mail/notifications.js';
@@ -24,7 +29,7 @@ const rangeText = (from: Date, to: Date) => (+from === +to ? dayFmt.format(from)
  * Everything the rules say about a set of dates. The Apply form shows this while you type and
  * submit/edit enforce the very same result, so the screen and the server cannot disagree.
  */
-export async function assess(user: CurrentUser, input: Pick<PreviewInput, 'leaveType' | 'fromDate' | 'toDate'>, editing?: LeaveRequestDoc) {
+export async function assess(user: CurrentUser, input: Pick<PreviewInput, 'leaveType' | 'fromDate' | 'toDate' | 'halfDay'>, editing?: LeaveRequestDoc) {
   const type = getLeaveType(input.leaveType);
   const from = parseDay(input.fromDate);
   const to = parseDay(input.toDate);
@@ -35,7 +40,8 @@ export async function assess(user: CurrentUser, input: Pick<PreviewInput, 'leave
   if (to < from) throw new AppError('VALIDATION', 400, 'The end date must be on or after the start date.', { toDate: 'Before the start date' });
   if (calendarDays(from, to) > 365) throw new AppError('TOO_LONG', 400, 'A single request can be at most one year long.', { toDate: 'Too long' });
 
-  const days = breakdown(from, to, await holidayMap(from, to, user.location));
+  const full = breakdown(from, to, await holidayMap(from, to, user.location));
+  const days = input.halfDay ? halved(full) : full;
 
   // An edit may keep a start date that was fine when the request was first sent.
   const keepsStart = editing && +new Date(editing.fromDate) === +from;
@@ -48,13 +54,27 @@ export async function assess(user: CurrentUser, input: Pick<PreviewInput, 'leave
     problem('NO_WORKING_DAYS', 422, `These dates ${why}, so no leave is needed.`);
   }
 
-  const conflicts = await LeaveRequest.find({
+  if (type.code === 'RESTRICTED') {
+    const choices = await optionalHolidays(orgToday(), addDays(orgToday(), 365), user.location);
+    if (days.calendar > 1 || !choices.some((c) => c.date === input.fromDate)) {
+      const list = choices.filter((c) => c.date >= formatDay(orgToday()) && !isWeekend(parseDay(c.date))).slice(0, 4).map((c) => `${c.name} (${dayFmt.format(parseDay(c.date))})`).join(', ');
+      problem('NOT_RESTRICTED_HOLIDAY', 422, `Choose one restricted holiday from the calendar${list ? `: ${list}` : ''}.`);
+    }
+  }
+  if (!type.protected && !type.backdateDays) {
+    const blocked = await Blackout.findOne({ from: { $lte: input.toDate }, to: { $gte: input.fromDate }, department: { $in: [null, user.department] } }).lean();
+    if (blocked) problem('BLACKOUT', 422, `Planned leave is not possible from ${rangeText(parseDay(blocked.from), parseDay(blocked.to))}: ${blocked.name}. Please choose other dates or talk to your manager.`);
+  }
+
+  const overlapping = await LeaveRequest.find({
     employeeId: user.id,
     status: { $in: ACTIVE_STATUSES },
     fromDate: { $lte: to },
     toDate: { $gte: from },
     ...(editing ? { _id: { $ne: editing._id } } : {}),
-  }).select('fromDate toDate status leaveType').sort({ fromDate: 1 }).lean();
+  }).select('fromDate toDate status leaveType halfDay').sort({ fromDate: 1 }).lean();
+  // A free morning and a free afternoon on the same day fit together.
+  const conflicts = overlapping.filter((c) => !(input.halfDay && c.halfDay && c.halfDay !== input.halfDay));
   if (conflicts.length) {
     const list = conflicts.map((c) => `${rangeText(c.fromDate, c.toDate)} (${label(c.status as Status)})`).join(', ');
     problem('OVERLAP', 409, `You already have leave that overlaps these dates: ${list}.`, { fromDate: 'Overlaps other leave' });
@@ -62,7 +82,7 @@ export async function assess(user: CurrentUser, input: Pick<PreviewInput, 'leave
 
   const balances = [];
   for (const { year, days: needed } of days.byYear) {
-    const b = (await getBalances(user.id, year, editing?._id)).find((x) => x.code === input.leaveType)!;
+    const b = (await getBalances(user.id, year, editing?._id, year === to.getUTCFullYear() ? to : undefined)).find((x) => x.code === input.leaveType)!;
     balances.push({ year, needed, available: b.available, after: b.available === null ? null : b.available - needed });
     if (b.available !== null && needed > b.available) {
       problem('INSUFFICIENT_BALANCE', 422, `Not enough ${b.label.toLowerCase()} for ${year}: you need ${count(needed, 'working day')} but have ${Math.max(b.available, 0)} left.`);
@@ -121,6 +141,7 @@ async function validated(user: CurrentUser, input: CreateLeaveInput, editing?: L
     workingDays: a.days.working,
     yearSplit: a.days.byYear,
     holidays: a.days.holidays,
+    halfDay: a.days.working === 0.5 ? input.halfDay : null,
     reason: input.reason,
     documentIds: input.documentIds,
     requiresHod: a.requiresHod,
@@ -142,15 +163,33 @@ export function submit(user: CurrentUser, input: CreateLeaveInput) {
     });
     await linkToRequest(input.documentIds, request._id);
     await record(user, { requestId: request._id, action: 'SUBMITTED', toStatus: 'PENDING_MANAGER', comment: input.reason });
-    await notify.leaveSubmitted(request.toObject() as unknown as LeaveRequestDoc);
-    return request.toObject();
+    const saved = request.toObject() as unknown as LeaveRequestDoc;
+    if (await isLowRisk(saved)) {
+      const approved = await applyTransition(saved, { status: 'APPROVED', stage: 'MANAGER' });
+      await record(SYSTEM, { requestId: saved._id, action: 'APPROVED', fromStatus: 'PENDING_MANAGER', toStatus: 'APPROVED', meta: { auto: true } });
+      await notify.autoApproved(approved as unknown as LeaveRequestDoc);
+      return approved;
+    }
+    await notify.leaveSubmitted(saved);
+    return saved;
   });
+}
+
+/**
+ * Only short, ordinary leave with nobody else away and enough balance may skip a person,
+ * and only when the system admin switched this on. Everything else is an exception for a human.
+ */
+async function isLowRisk(r: LeaveRequestDoc) {
+  const { autoApproveMaxDays } = await getPolicy();
+  if (!autoApproveMaxDays || !['ANNUAL', 'CASUAL'].includes(r.leaveType) || r.workingDays > autoApproveMaxDays || r.requiresHod || r.documentIds.length) return false;
+  return (await coverageFor(r)).level === 'LOW';
 }
 
 const editable = (r: LeaveRequestDoc) => ({
   leaveType: r.leaveType,
   dates: rangeText(new Date(r.fromDate), new Date(r.toDate)),
   workingDays: r.workingDays,
+  halfDay: r.halfDay ?? null,
   approval: r.requiresHod ? 'Manager and HOD' : 'Manager only',
   reason: r.reason,
   documents: r.documentIds.length,
@@ -177,8 +216,8 @@ export function edit(user: CurrentUser, id: string, input: CreateLeaveInput) {
 export async function assertBalance(request: LeaveRequestDoc) {
   const split = request.yearSplit?.length ? request.yearSplit : [{ year: new Date(request.fromDate).getUTCFullYear(), days: request.workingDays }];
   for (const { year, days } of split) {
-    const balance = (await getBalances(request.employeeId, year!, request._id)).find((b) => b.code === (request.leaveType as LeaveTypeCode));
-    if (!balance || balance.available === null || days! <= balance.available) continue;
+    const balance = (await getBalances(request.employeeId, year!, request._id, year === new Date(request.toDate).getUTCFullYear() ? new Date(request.toDate) : undefined)).find((b) => b.code === (request.leaveType as LeaveTypeCode));
+    if (!balance || balance.available === null || days! <= balance.available /* approving a comp-off or unpaid day follows the same rule */) continue;
     throw new AppError('INSUFFICIENT_BALANCE', 422, `${request.employeeName} does not have enough ${balance.label.toLowerCase()} for ${year}: this needs ${count(days!, 'working day')} and ${Math.max(balance.available, 0)} are left.`);
   }
 }
@@ -193,8 +232,12 @@ export async function listMine(user: CurrentUser, status?: string) {
 export async function getVisible(user: CurrentUser, id: string): Promise<LeaveRequestDoc> {
   if (!Types.ObjectId.isValid(id)) throw notFound();
   const request = await LeaveRequest.findById(id).lean();
-  const canSee = request && [request.employeeId, request.managerId, request.hodId].includes(user.id);
-  if (!request || !canSee) throw notFound();
+  if (!request) throw notFound();
+  if (![request.employeeId, request.managerId, request.hodId].includes(user.id)) {
+    // Someone deciding in an approver's place sees what that approver would see.
+    const covering = (await actsFor(user.id)).some((d) => d.id === request.managerId || d.id === request.hodId);
+    if (!covering) throw notFound();
+  }
   return request as unknown as LeaveRequestDoc;
 }
 
@@ -267,6 +310,33 @@ export async function respond(user: CurrentUser, id: string, input: RespondInput
   });
   await notify.infoProvided(updated as unknown as LeaveRequestDoc, input.comment);
   return updated;
+}
+
+export const handoverSchema = z.object({
+  coverId: z.string().min(1, 'Choose who covers for you.'),
+  items: z.array(z.object({ text: z.string().trim().min(1).max(200), done: z.boolean().default(false) })).max(20, 'Keep it to 20 items.'),
+});
+
+/** People who could cover: the same team, or the manager. */
+export async function coverOptions(user: CurrentUser) {
+  if (!user.managerId && user.role === 'EMPLOYEE') return [];
+  const people = await User.find({ clerkId: { $ne: user.id }, active: { $ne: false }, $or: [{ managerId: user.managerId ?? '-' }, { clerkId: user.managerId }, { managerId: user.id }] }).select('clerkId name').sort({ name: 1 }).lean();
+  return people.map((p) => ({ id: p.clerkId, name: p.name }));
+}
+
+export async function saveHandover(user: CurrentUser, id: string, input: z.infer<typeof handoverSchema>) {
+  const request = await getOwn(user, id);
+  if (!ACTIVE_STATUSES.includes(request.status as Status)) throw new AppError('NOT_ACTIVE', 409, 'This leave is not going ahead, so there is nothing to hand over.');
+  const cover = (await coverOptions(user)).find((c) => c.id === input.coverId);
+  if (!cover) throw new AppError('INVALID_COVER', 400, 'Choose someone from your team.', { coverId: 'Not in your team' });
+  const handover = { coverId: cover.id, coverName: cover.name, items: input.items };
+  const isNew = request.handover?.coverId !== cover.id;
+  await LeaveRequest.updateOne({ _id: request._id }, { $set: { handover } });
+  if (isNew) {
+    await record(user, { requestId: request._id, action: 'HANDOVER_SAVED' });
+    await notify.covering(cover.id, request, input.items.map((i) => i.text));
+  }
+  return handover;
 }
 
 /** A nudge to whoever has the request now, at most once a day. The database enforces the limit. */

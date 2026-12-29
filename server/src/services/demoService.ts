@@ -4,6 +4,7 @@ import { LeaveRequest, type LeaveRequestDoc } from '../models/LeaveRequest.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { LeaveDocument } from '../models/Document.js';
 import { Notification } from '../models/Notification.js';
+import { BalanceAdjustment } from '../models/BalanceAdjustment.js';
 import { TeamRequest } from '../models/TeamRequest.js';
 import { Invite } from '../models/Invite.js';
 import { Settings } from '../models/Settings.js';
@@ -42,6 +43,7 @@ async function rebuild() {
     LeaveDocument.deleteMany({ ownerId: { $in: demoIds } }),
     LeaveRequest.deleteMany({ _id: { $in: oldRequests } }),
     Notification.deleteMany({ userId: { $in: demoIds } }),
+    BalanceAdjustment.deleteMany({ userId: { $in: demoIds } }),
     TeamRequest.deleteMany({ employeeId: { $in: demoIds } }),
     Invite.deleteMany({ invitedBy: { $in: loginIds }, claimedBy: null }),
     Settings.updateOne({ _id: 'org', $or: [{ updatedById: { $in: loginIds } }, { updatedById: { $in: [null, ''] }, updatedBy: { $in: demoUsers.map((u) => u.name) } }] },
@@ -193,6 +195,9 @@ async function rebuild() {
     });
   }
   await Promise.all([LeaveRequest.insertMany(requests), LeaveDocument.insertMany(documents), AuditLog.insertMany(audits)]);
+
+  // Comp-off for working last weekend, so the balance ledger has something to explain.
+  await BalanceAdjustment.insertMany([arjun, people.find((p) => p.name === 'Kabir Singh')!].map((p) => ({ userId: p.clerkId, leaveType: 'COMPOFF', year: today.getUTCFullYear(), days: 1, kind: 'COMP_OFF', reason: 'Worked on the release weekend', byId: admin.clerkId, byName: admin.name })));
 
   // ── Notification centre ─────────────────────────────────────────────────────
   // Emails are only ever shown as previews: every seeded address is a demo address.

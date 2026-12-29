@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import { AppError } from '../domain/errors.js';
-import { sweepOverdue } from '../services/lifecycleService.js';
+import { sendDigests, sweepOverdue } from '../services/lifecycleService.js';
 import { resetDemo } from '../services/demoService.js';
 
 /** Called once a day by Vercel Cron (server/vercel.json), which sends CRON_SECRET as a bearer token. */
@@ -16,6 +16,7 @@ cronRouter.get('/daily', async (req, res) => {
   }
   const overdue = await sweepOverdue();
   const demo = await resetDemo();
-  console.log('Daily job', { overdue, demo });
-  res.json({ overdue, demo });
+  const digests = await sendDigests();
+  console.log('Daily job', { overdue, demo, digests });
+  res.json({ overdue, demo, digests });
 });

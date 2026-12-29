@@ -12,6 +12,8 @@ const day = z
 
 const objectId = z.string().regex(/^[a-f0-9]{24}$/, 'Invalid document id.');
 
+const halfDay = z.enum(['FIRST', 'SECOND']).nullable().optional().default(null);
+
 export const createLeaveSchema = z
   .object({
     leaveType: z.enum(LEAVE_TYPE_CODES, { error: 'Please choose a leave type.' }),
@@ -23,7 +25,9 @@ export const createLeaveSchema = z
       .min(3, 'Please add a short reason (at least 3 characters).')
       .max(500, 'Keep the reason under 500 characters.'),
     documentIds: z.array(objectId).max(5, 'You can attach up to 5 documents.').default([]),
+    halfDay,
   })
+  .refine((v) => !v.halfDay || v.fromDate === v.toDate, { path: ['halfDay'], message: 'Half a day only works for a single date.' })
   .refine((v) => v.toDate >= v.fromDate, {
     path: ['toDate'],
     message: 'The end date must be on or after the start date.',
@@ -40,6 +44,7 @@ export const previewSchema = z.object({
   leaveType: z.enum(LEAVE_TYPE_CODES, { error: 'Please choose a leave type.' }),
   fromDate: day,
   toDate: day,
+  halfDay,
   /** When editing: the request being edited, so it does not clash with itself. */
   requestId: objectId.optional(),
 });

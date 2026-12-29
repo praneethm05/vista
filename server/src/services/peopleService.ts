@@ -50,6 +50,7 @@ export async function listPeople(viewer: CurrentUser, query: z.infer<typeof peop
 }
 
 export const departmentSchema = z.object({ name: z.string().trim().min(2, 'Give the department a name.').max(60) });
+export const staffingSchema = z.object({ minPresent: z.coerce.number().int().min(0).max(1000) });
 
 export async function listDepartments(viewer: CurrentUser) {
   const [saved, people] = await Promise.all([
@@ -59,7 +60,7 @@ export async function listDepartments(viewer: CurrentUser) {
   const names = new Set([...saved.map((d) => d.name), ...people.map((p) => p.department ?? 'Unassigned')]);
   return [...names].sort().map((name) => {
     const members = people.filter((p) => (p.department ?? 'Unassigned') === name);
-    return { name, people: members.length, managers: members.filter((m) => m.role === 'MANAGER').map((m) => m.name) };
+    return { name, minPresent: saved.find((d) => d.name === name)?.minPresent ?? 0, people: members.length, managers: members.filter((m) => m.role === 'MANAGER').map((m) => m.name) };
   });
 }
 
@@ -81,6 +82,14 @@ export async function renameDepartment(actor: CurrentUser, from: string, to: str
   await Promise.all([User, Invite, LeaveRequest].map((m) => (m as typeof User).updateMany({ department: from }, { $set: { department: to } })));
   await record(actor, { action: 'DEPARTMENT_RENAMED', meta: { target: to, before: { name: from }, after: { name: to } } });
   return { name: to };
+}
+
+/** How many people a department needs on a working day. Approvers and the calendar warn when leave goes below it. */
+export async function setStaffing(actor: CurrentUser, name: string, minPresent: number) {
+  if (!(await exists(name))) throw new AppError('NOT_FOUND', 404, 'Department not found.');
+  const before = await Department.findOneAndUpdate({ name }, { $set: { minPresent } }, { upsert: true }).lean();
+  await record(actor, { action: 'STAFFING_CHANGED', meta: { target: name, before: { minPresent: before?.minPresent ?? 0 }, after: { minPresent } } });
+  return { name, minPresent };
 }
 
 export async function removeDepartment(actor: CurrentUser, name: string) {

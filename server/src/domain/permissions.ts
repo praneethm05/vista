@@ -13,6 +13,7 @@ export const PERMISSIONS = {
   'people.grantAdmin': { label: 'Give or remove the Admin (HOD) role', roles: ['SYSADMIN'] },
   'holidays.manage': { label: 'Edit the holiday calendar', roles: ['ADMIN', 'SYSADMIN'] },
   'policy.manage': { label: 'Change leave policy and quotas', roles: ['SYSADMIN'] },
+  'reports.view': { label: 'See reports, payroll export and month closing', roles: ['ADMIN', 'SYSADMIN'] },
   'audit.view': { label: 'See and export the audit log', roles: ['ADMIN', 'SYSADMIN'] },
 } as const satisfies Record<string, { label: string; roles: readonly Role[] }>;
 

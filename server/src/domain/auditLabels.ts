@@ -35,6 +35,16 @@ export const ACTION_LABELS: Record<string, string> = {
   HOLIDAY_REMOVED: 'Removed a holiday',
   AUDIT_EXPORTED: 'Exported the audit log',
   EMAIL: 'Email notification',
+  BALANCE_ADJUSTED: 'Adjusted a balance',
+  DELEGATION_SET: 'Chose someone to decide in their place',
+  DELEGATION_ENDED: 'Ended a delegation',
+  HANDOVER_SAVED: 'Updated the handover',
+  DOCUMENT_VERIFIED: 'Checked a document',
+  BLACKOUT_ADDED: 'Blocked dates for leave',
+  BLACKOUT_REMOVED: 'Unblocked dates for leave',
+  STAFFING_CHANGED: 'Changed the minimum staffing',
+  MONTH_CLOSED: 'Signed off a month',
+  REPORT_EXPORTED: 'Exported a report',
 };
 export const actionLabel = (code: string) => ACTION_LABELS[code] ?? 'Other activity';
 
@@ -54,6 +64,8 @@ const FIELD_LABELS: Record<string, string> = {
   longLeaveThresholdDays: 'Second approval after (consecutive days)', cancelNoticeDays: 'Take back approved leave until (days before)',
   approvalSlaDays: 'Time to decide (working days)', role: 'Role', managerId: 'Reports to', department: 'Department', active: 'Account',
   leaveType: 'Leave type', dates: 'Dates', workingDays: 'Working days', approval: 'Approval', reason: 'Reason', documents: 'Documents',
+  carryExpiryMonth: 'Carried days expire after month', autoApproveMaxDays: 'Approve automatically up to (days)', monthlyAccrual: 'Earned monthly',
+  minPresent: 'People needed', days: 'Days', kind: 'Reason type', from: 'From', to: 'To', halfDay: 'Half day', optional: 'Restricted holiday',
   date: 'Date', name: 'Name', location: 'Location',
 };
 const typeLabel = (code: string) => LEAVE_TYPES.find((t) => t.code === code)?.label ?? code;
@@ -63,22 +75,26 @@ export interface Change { field: string; before: string; after: string }
 /** Turns the stored before/after objects into readable rows, only for what actually changed. */
 export function readableChanges(before: Record<string, unknown> = {}, after: Record<string, unknown> = {}, nameOf: (id: string) => string): Change[] {
   const flat = (o: Record<string, unknown>) => {
-    const { quotas, ...rest } = o;
-    return { ...rest, ...Object.fromEntries(Object.entries((quotas ?? {}) as object).map(([k, v]) => [`quota:${k}`, v])) } as Record<string, unknown>;
+    const { quotas, carryForward, ...rest } = o;
+    return { ...rest, ...Object.fromEntries(Object.entries((carryForward ?? {}) as object).map(([k, v]) => [`carry:${k}`, v])), ...Object.fromEntries(Object.entries((quotas ?? {}) as object).map(([k, v]) => [`quota:${k}`, v])) } as Record<string, unknown>;
   };
   const show = (key: string, v: unknown): string => {
     if (v === null || v === undefined || v === '') return key === 'location' ? 'Everyone' : 'None';
     if (key === 'role') return ROLE_LABELS[String(v)] ?? String(v);
     if (key === 'leaveType') return typeLabel(String(v));
     if (key === 'managerId') return nameOf(String(v));
+    if (Array.isArray(v)) return v.map((x) => typeLabel(String(x))).join(', ') || 'None';
+    if (key === 'kind') return { COMP_OFF: 'Comp-off earned', ENCASHMENT: 'Encashed', CORRECTION: 'Correction' }[String(v)] ?? String(v);
+    if (key === 'halfDay') return v === 'FIRST' ? 'Morning' : 'Afternoon';
+    if (key === 'optional') return v ? 'Yes' : 'No';
     if (key === 'active') return v ? 'Active' : 'Deactivated';
     return String(v);
   };
   const a = flat(before), b = flat(after);
   return [...new Set([...Object.keys(a), ...Object.keys(b)])]
-    .filter((k) => (k.startsWith('quota:') || FIELD_LABELS[k]) && JSON.stringify(a[k] ?? null) !== JSON.stringify(b[k] ?? null))
+    .filter((k) => (k.startsWith('quota:') || k.startsWith('carry:') || FIELD_LABELS[k]) && JSON.stringify(a[k] ?? null) !== JSON.stringify(b[k] ?? null))
     .map((k) => ({
-      field: k.startsWith('quota:') ? `${typeLabel(k.slice(6))} quota (days a year)` : FIELD_LABELS[k],
+      field: k.startsWith('quota:') ? `${typeLabel(k.slice(6))} quota (days a year)` : k.startsWith('carry:') ? `${typeLabel(k.slice(6))} carried forward (most days)` : FIELD_LABELS[k],
       before: k in a ? show(k, a[k]) : '', after: k in b ? show(k, b[k]) : '',
     }));
 }

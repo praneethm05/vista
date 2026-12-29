@@ -18,7 +18,7 @@ export const inviteSchema = z.object({
   jobTitle: z.string().trim().max(60).default(''),
 });
 
-export async function createInvite(actor: CurrentUser, input: z.infer<typeof inviteSchema>) {
+export async function createInvite(actor: CurrentUser, input: z.infer<typeof inviteSchema>, checkOnly = false) {
   if (await User.exists({ email: input.email })) throw new AppError('ALREADY_A_USER', 409, 'Someone with this email already uses Vista. Edit them in People instead.');
   if (input.role === 'ADMIN' && !can(actor.role, 'people.grantAdmin')) throw new AppError('FORBIDDEN', 403, 'Only the system admin can add another admin.');
   if (input.role !== 'ADMIN') {
@@ -26,6 +26,10 @@ export async function createInvite(actor: CurrentUser, input: z.infer<typeof inv
     const manager = await User.findOne({ clerkId: input.managerId }).lean();
     if (!manager || manager.active === false || !['MANAGER', 'ADMIN'].includes(manager.role)) throw new AppError('INVALID_MANAGER', 400, 'Pick a manager or admin.');
     if (input.role === 'MANAGER' && manager.role !== 'ADMIN') throw new AppError('INVALID_MANAGER', 400, 'Managers report to an admin (HOD).');
+  }
+  if (checkOnly) {
+    if (await Invite.exists({ email: input.email, claimedBy: null })) throw new AppError('ALREADY_INVITED', 409, 'This email already has an open invite.');
+    return null;
   }
   try {
     const invite = await Invite.create({ ...input, managerId: input.role === 'ADMIN' ? null : input.managerId, invitedBy: actor.id });

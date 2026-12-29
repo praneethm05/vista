@@ -8,7 +8,7 @@ import type { CurrentUser } from '../auth/user.js';
 import { record } from './auditService.js';
 
 const CACHE_MS = process.env.NODE_ENV === 'test' ? 0 : 30_000;
-type Row = { _id: unknown; date: string; name: string; location?: string | null };
+type Row = { _id: unknown; date: string; name: string; location?: string | null; optional?: boolean };
 const cache = new Map<number, { rows: Row[]; until: number }>();
 
 /** A year's holidays. The first time a year is needed it starts from the India defaults. */
@@ -23,7 +23,7 @@ export async function holidaysOf(year: number): Promise<Row[]> {
     ).catch((err) => { if (err.code !== 11000) throw err; }); // another request added them at the same moment
     await Settings.updateOne({ _id: 'org' }, { $addToSet: { holidayYears: year } }, { upsert: true }).catch((err) => { if (err.code !== 11000) throw err; });
   }
-  const rows = (await Holiday.find({ date: { $regex: `^${year}-` } }).select('date name location').sort({ date: 1 }).lean()) as Row[];
+  const rows = (await Holiday.find({ date: { $regex: `^${year}-` } }).select('date name location optional').sort({ date: 1 }).lean()) as Row[];
   cache.set(year, { rows, until: Date.now() + CACHE_MS });
   return rows;
 }
@@ -32,9 +32,18 @@ export async function holidaysOf(year: number): Promise<Row[]> {
 export async function holidayMap(from: Date, to: Date, location?: string | null): Promise<HolidayMap> {
   const map = new Map<string, string>();
   for (let y = from.getUTCFullYear(); y <= to.getUTCFullYear(); y++) {
-    for (const h of await holidaysOf(y)) if (!h.location || h.location === location) map.set(h.date, h.name);
+    for (const h of await holidaysOf(y)) if (!h.optional && (!h.location || h.location === location)) map.set(h.date, h.name);
   }
   return map;
+}
+
+/** Restricted holidays this person may choose from. */
+export async function optionalHolidays(from: Date, to: Date, location?: string | null) {
+  const list: { date: string; name: string }[] = [];
+  for (let y = from.getUTCFullYear(); y <= to.getUTCFullYear(); y++) {
+    for (const h of await holidaysOf(y)) if (h.optional && (!h.location || h.location === location)) list.push({ date: h.date, name: h.name });
+  }
+  return list;
 }
 
 /** Company-wide holidays around a date; used for "expected decision by". */
@@ -44,12 +53,13 @@ export const holidaySchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.').refine((v) => !Number.isNaN(Date.parse(v)), 'That date does not exist.'),
   name: z.string().trim().min(2, 'Give the holiday a name.').max(60),
   location: z.string().trim().max(60).nullable().default(null).transform((v) => v || null),
+  optional: z.boolean().default(false),
 });
 type HolidayInput = z.infer<typeof holidaySchema>;
 
 const duplicate = (err: unknown) =>
   (err as { code?: number }).code === 11000 ? new AppError('HOLIDAY_EXISTS', 409, 'There is already a holiday on that date for that location.', { date: 'Already a holiday' }) : err;
-const view = (h: Row) => ({ date: h.date, name: h.name, location: h.location ?? null });
+const view = (h: Row) => ({ date: h.date, name: h.name, location: h.location ?? null, optional: !!h.optional });
 
 export async function addHoliday(actor: CurrentUser, input: HolidayInput) {
   await holidaysOf(Number(input.date.slice(0, 4))); // defaults first, so a duplicate is caught

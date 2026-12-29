@@ -20,6 +20,14 @@ leavesRouter.get('/mine', async (req, res) => {
   res.json(await leaves.listMine(req.user!, status));
 });
 
+leavesRouter.get('/cover-options', async (req, res) => {
+  res.json(await leaves.coverOptions(req.user!));
+});
+
+leavesRouter.put('/:id/handover', canApply, async (req, res) => {
+  res.json(await leaves.saveHandover(req.user!, String(req.params.id), leaves.handoverSchema.parse(req.body)));
+});
+
 leavesRouter.get('/:id', async (req, res) => {
   res.json(await leaves.getDetail(req.user!, req.params.id));
 });
