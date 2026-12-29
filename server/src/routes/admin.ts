@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requirePermission } from '../auth/requireAuth.js';
 import { blockDemoWrites } from '../middleware/demo.js';
-import { dashboard } from '../services/statsService.js';
+import { dashboard, listQuery, requestsBehind } from '../services/statsService.js';
 import { getPolicy, settingsSchema, updatePolicy } from '../services/settingsService.js';
 import { changeOrg, orgChangeSchema } from '../services/orgService.js';
 import { cancelInvite, createInvite, inviteSchema, listOpenInvites } from '../services/inviteService.js';
@@ -108,4 +108,8 @@ adminRouter.get('/closing', seeReports, async (req, res) => {
 });
 adminRouter.post('/closing', seeReports, blockDemoWrites, async (req, res) => {
   res.json(await hr.closeMonth(req.user!, monthSchema.parse(req.body?.month)));
+});
+
+adminRouter.get('/stats/requests', requirePermission('dashboard.view'), async (req, res) => {
+  res.json(await requestsBehind(req.user!, listQuery.parse(req.query)));
 });

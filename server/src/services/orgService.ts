@@ -13,6 +13,7 @@ export const orgChangeSchema = z.object({
   role: z.enum(['EMPLOYEE', 'MANAGER', 'ADMIN'], { error: 'Choose employee, manager or admin.' }).optional(),
   managerId: z.string().min(1).nullable().optional(),
   department: z.string().trim().min(1).max(60).optional(),
+  joinedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.').nullable().optional(),
   active: z.boolean().optional(),
 });
 
@@ -61,7 +62,8 @@ export async function changeOrg(actor: CurrentUser, targetId: string, input: z.i
   }
 
   const department = input.department ?? target.department;
-  await User.updateOne({ clerkId: targetId }, { $set: { role, managerId, hodId, department } });
+  const joinedOn = input.joinedOn === undefined ? target.joinedOn ?? null : input.joinedOn;
+  await User.updateOne({ clerkId: targetId }, { $set: { role, managerId, hodId, department, joinedOn } });
   forgetUser(targetId);
 
   // Requests this person is still waiting on follow them to the new reporting line (no orphans).
@@ -81,7 +83,7 @@ export async function changeOrg(actor: CurrentUser, targetId: string, input: z.i
 
   await record(actor, {
     action: role !== target.role ? 'ROLE_CHANGED' : 'ORG_CHANGED',
-    meta: { targetId, target: target.name, before: { role: target.role, managerId: target.managerId, department: target.department }, after: { role, managerId, department } },
+    meta: { targetId, target: target.name, before: { role: target.role, managerId: target.managerId, department: target.department, joinedOn: target.joinedOn ?? null }, after: { role, managerId, department, joinedOn } },
   });
   return User.findOne({ clerkId: targetId }).lean();
 }

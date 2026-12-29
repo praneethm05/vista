@@ -119,6 +119,27 @@ describe('month end', () => {
   });
 });
 
+describe('dashboard', () => {
+  useDatabase();
+  it('every number opens a list with exactly that many requests', async () => {
+    await insertRequest(); await insertRequest({ employeeId: 'emp2', employeeName: 'Emp2 Person', status: 'APPROVED', fromDate: today, toDate: today });
+    const s = (await get('sys', '/stats')).body;
+    const count = async (qs: string) => (await get('sys', `/stats/requests?${qs}`)).body.total;
+    expect(await count('status=OPEN')).toBe(s.pending);
+    expect(await count(`status=APPROVED&from=${s.monthStart}&to=${s.monthEnd}`)).toBe(s.approvedThisMonth);
+    expect(await count(`status=APPROVED&type=ANNUAL&from=${s.yearStart}`)).toBe(s.byType.find((t: { code: string }) => t.code === 'ANNUAL').requests);
+  });
+
+  it('does not reveal who took sensitive leave to people who did not approve it', async () => {
+    await insertRequest({ leaveType: 'SICK', status: 'APPROVED', fromDate: today, toDate: today });
+    const s = (await get('sys', '/stats')).body;
+    expect(s.roster.find((r: { id: string }) => r.id === 'emp')).toMatchObject({ status: 'ON_LEAVE', leaveType: null });
+    expect((await get('sys', '/stats/requests?type=SICK')).body).toMatchObject({ items: [], hidden: 1 });
+    expect((await get('sys', '/stats/requests')).body.items[0].leaveType).toBeNull();
+    expect((await get('hod', '/stats/requests?type=SICK')).body.total).toBe(1);
+  });
+});
+
 describe('people and policy tools', () => {
   useDatabase();
   it('checks an import first, saves only when confirmed, and explains each bad row', async () => {

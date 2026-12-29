@@ -1,10 +1,12 @@
 import { LeaveRequest } from '../models/LeaveRequest.js';
 import { User } from '../models/User.js';
 import { AuditLog } from '../models/AuditLog.js';
-import { LEAVE_TYPES } from '../domain/leaveTypes.js';
+import { z } from 'zod';
+import { OPEN_STATUSES } from '../domain/workflow.js';
+import { LEAVE_TYPES, getLeaveType, type LeaveTypeCode } from '../domain/leaveTypes.js';
 import { visiblePeople } from './peopleService.js';
 import { upcomingHolidays } from './upcomingHolidays.js';
-import { addDays, formatDay, todayUtc } from '../domain/dates.js';
+import { addDays, formatDay, orgToday, parseDay } from '../domain/dates.js';
 import { isDemoAddress } from '../domain/demo.js';
 import type { CurrentUser } from '../auth/user.js';
 
@@ -12,15 +14,51 @@ import type { CurrentUser } from '../auth/user.js';
  * Dashboard numbers for whoever is looking:
  * manager → their direct reports, admin (HOD) / sysadmin → the whole organisation.
  */
+const scopeOf = (user: CurrentUser) => (user.role === 'MANAGER' ? { managerId: user.id } : {});
+const peopleIn = async (user: CurrentUser) => (await User.find({ active: { $ne: false }, ...(user.role === 'MANAGER' ? { managerId: user.id } : { role: { $in: ['EMPLOYEE', 'MANAGER', 'ADMIN'] }, ...visiblePeople(user) }) }).select('clerkId').lean()).map((p) => p.clerkId);
+
+/** The kind of leave, unless it is sensitive and this person is not one of its approvers. */
+const shownType = (user: CurrentUser, r: { leaveType: string; managerId: string; hodId: string }) =>
+  [r.managerId, r.hodId].includes(user.id) || !getLeaveType(r.leaveType as LeaveTypeCode).protected ? r.leaveType : null;
+
+export const listQuery = z.object({
+  status: z.string().max(100).optional().default(''), type: z.string().max(20).optional().default(''),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  page: z.coerce.number().int().min(1).catch(1),
+});
+
+/** The requests behind a dashboard number. Same people, same dates, so the list always matches the number. */
+export async function requestsBehind(user: CurrentUser, query: z.infer<typeof listQuery>) {
+  const pageSize = 25;
+  const filter: Record<string, unknown> = { ...scopeOf(user), employeeId: { $in: await peopleIn(user) } };
+  if (query.status) filter.status = { $in: query.status === 'OPEN' ? OPEN_STATUSES : query.status.split(',') };
+  if (query.type) filter.leaveType = query.type;
+  if (query.from || query.to) filter.fromDate = { ...(query.from ? { $gte: parseDay(query.from) } : {}), ...(query.to ? { $lte: parseDay(query.to) } : {}) };
+  // Asking for one sensitive type would name the people who took it, so only their approvers get those rows.
+  const sensitive = LEAVE_TYPES.find((t) => t.code === query.type)?.protected;
+  const shown = sensitive ? { $and: [filter, { $or: [{ managerId: user.id }, { hodId: user.id }] }] } : filter;
+  const [rows, total, all] = await Promise.all([
+    LeaveRequest.find(shown).sort({ fromDate: -1, _id: -1 }).skip((query.page - 1) * pageSize).limit(pageSize).lean(),
+    LeaveRequest.countDocuments(shown), LeaveRequest.countDocuments(filter),
+  ]);
+  return {
+    total, hidden: all - total, page: query.page, pageSize,
+    items: rows.map((r) => ({
+      _id: String(r._id), employeeId: r.employeeId, employeeName: r.employeeName, department: r.department, leaveType: shownType(user, r),
+      fromDate: r.fromDate, toDate: r.toDate, workingDays: r.workingDays, status: r.status, canOpen: [r.managerId, r.hodId].includes(user.id),
+    })),
+  };
+}
+
 export async function dashboard(user: CurrentUser) {
-  const scope = user.role === 'MANAGER' ? { managerId: user.id } : {};
+  const scope = scopeOf(user);
   const people = await User.find({ active: { $ne: false }, ...(user.role === 'MANAGER' ? { managerId: user.id } : { role: { $in: ['EMPLOYEE', 'MANAGER', 'ADMIN'] }, ...visiblePeople(user) }) })
     .select('clerkId name email role department')
     .sort({ name: 1 })
     .lean();
   const ids = people.map((p) => p.clerkId);
 
-  const today = todayUtc();
+  const today = orgToday();
   const in7 = addDays(today, 7);
   const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
   const nextMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1));
@@ -35,9 +73,9 @@ export async function dashboard(user: CurrentUser) {
       { $group: { _id: '$leaveType', days: { $sum: '$workingDays' }, requests: { $sum: 1 } } },
     ]),
     LeaveRequest.aggregate([{ $match: { ...base, fromDate: { $gte: yearStart } } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
-    LeaveRequest.find({ ...base, status: 'APPROVED', fromDate: { $lte: today }, toDate: { $gte: today } }).select('employeeId leaveType toDate').lean(),
+    LeaveRequest.find({ ...base, status: 'APPROVED', fromDate: { $lte: today }, toDate: { $gte: today } }).select('employeeId leaveType toDate managerId hodId').lean(),
     LeaveRequest.find({ ...base, status: { $in: ['APPROVED', 'PENDING_MANAGER', 'PENDING_HOD'] }, fromDate: { $gt: today, $lte: in7 } })
-      .select('employeeId employeeName leaveType fromDate toDate status').sort({ fromDate: 1 }).lean(),
+      .select('employeeId employeeName leaveType fromDate toDate status managerId hodId').sort({ fromDate: 1 }).lean(),
   ]);
 
   const onLeave = new Map(current.map((r) => [r.employeeId, r]));
@@ -46,7 +84,7 @@ export async function dashboard(user: CurrentUser) {
     return {
       id: p.clerkId, name: p.name, email: p.email, role: p.role, department: p.department,
       status: away ? 'ON_LEAVE' : 'WORKING',
-      leaveType: away?.leaveType ?? null,
+      leaveType: away ? shownType(user, away) : null,
       backOn: away ? addDays(new Date(away.toDate), 1).toISOString().slice(0, 10) : null,
     };
   });
@@ -57,9 +95,11 @@ export async function dashboard(user: CurrentUser) {
     approvers,
     scope: user.role === 'MANAGER' ? 'team' : 'organisation',
     headcount: people.length,
-    onLeaveToday: current.length,
+    onLeaveToday: onLeave.size,
     pending,
     approvedThisMonth,
+    yearStart: formatDay(yearStart),
+    today: formatDay(today),
     monthStart: formatDay(monthStart),
     monthEnd: formatDay(addDays(nextMonth, -1)),
     holidays: await upcomingHolidays(user, today),
@@ -69,7 +109,7 @@ export async function dashboard(user: CurrentUser) {
     }),
     byStatus: Object.fromEntries(byStatus.map((s) => [s._id, s.n])),
     roster,
-    upcoming,
+    upcoming: upcoming.map((u) => ({ _id: String(u._id), employeeId: u.employeeId, employeeName: u.employeeName, fromDate: u.fromDate, toDate: u.toDate, status: u.status, leaveType: shownType(user, u), canOpen: [u.managerId, u.hodId].includes(user.id) })),
   };
 }
 

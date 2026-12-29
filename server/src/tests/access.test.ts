@@ -15,7 +15,7 @@ const ROUTES: [Method, string, Permission][] = [
   ['post', '/leaves', 'leave.apply'], ['post', '/leaves/preview', 'leave.apply'], ['put', '/leaves/x', 'leave.apply'],
   ['get', '/approvals', 'approvals.decide'], ['get', '/approvals/x', 'approvals.decide'], ['post', '/approvals/x/actions', 'approvals.decide'], ['post', '/approvals/bulk-approve', 'approvals.decide'],
   ['get', '/team/requests', 'team.manage'], ['post', '/team/requests/x/decision', 'team.manage'], ['get', '/team/members', 'dashboard.view'],
-  ['get', '/stats', 'dashboard.view'],
+  ['get', '/stats', 'dashboard.view'], ['get', '/stats/requests', 'dashboard.view'],
   ['get', '/people', 'people.manage'], ['patch', '/org/x', 'people.manage'], ['get', '/org/invites', 'people.manage'], ['post', '/org/invites', 'people.manage'], ['delete', '/org/invites/x', 'people.manage'],
   ['get', '/departments', 'people.manage'], ['post', '/departments', 'people.manage'], ['patch', '/departments/x', 'people.manage'], ['delete', '/departments/x', 'people.manage'], ['get', '/permissions', 'people.manage'],
   ['post', '/holidays', 'holidays.manage'], ['put', '/holidays/x', 'holidays.manage'], ['delete', '/holidays/x', 'holidays.manage'],

@@ -73,7 +73,7 @@ function startOfOrgDay(day: string) {
 }
 
 export interface AuditView {
-  _id: string; at: Date; actorName: string; actorRole: string; action: string; label: string;
+  _id: string; at: Date; actorId: string | null; aboutId: string | null; actorName: string; actorRole: string; action: string; label: string;
   requestId: string | null; about: string; canOpen: boolean; from: string | null; to: string | null;
   comment: string; commentHidden: boolean; changes: Change[];
 }
@@ -101,7 +101,7 @@ async function view(viewer: CurrentUser, logs: Awaited<ReturnType<typeof fetchLo
     const changes = readableChanges(meta.before, meta.after, (id) => names.get(id) ?? 'Former user')
       .map((c) => (hide && c.field === 'Reason' ? { ...c, before: 'Hidden', after: 'Hidden' } : c));
     return {
-      _id: String(l._id), at: l.at, actorName: l.actorName, actorRole: l.actorRole, action: l.action, label: labelOf(l.action, meta),
+      _id: String(l._id), at: l.at, actorId: l.actorRole === 'SYSTEM' ? null : l.actorId, aboutId: request?.employeeId ?? meta.targetId ?? null, actorName: l.actorName, actorRole: l.actorRole, action: l.action, label: labelOf(l.action, meta),
       requestId: l.requestId ? String(l.requestId) : null,
       about: request?.employeeName ?? meta.target ?? (meta.targetId ? names.get(meta.targetId) : undefined) ?? meta.employeeName ?? meta.managerName ?? '',
       canOpen: involved,

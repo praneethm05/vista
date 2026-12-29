@@ -65,7 +65,7 @@ const FIELD_LABELS: Record<string, string> = {
   approvalSlaDays: 'Time to decide (working days)', role: 'Role', managerId: 'Reports to', department: 'Department', active: 'Account',
   leaveType: 'Leave type', dates: 'Dates', workingDays: 'Working days', approval: 'Approval', reason: 'Reason', documents: 'Documents',
   carryExpiryMonth: 'Carried days expire after month', autoApproveMaxDays: 'Approve automatically up to (days)', monthlyAccrual: 'Earned monthly',
-  minPresent: 'People needed', days: 'Days', kind: 'Reason type', from: 'From', to: 'To', halfDay: 'Half day', optional: 'Restricted holiday',
+  joinedOn: 'Joining date', minPresent: 'People needed', days: 'Days', kind: 'Reason type', from: 'From', to: 'To', halfDay: 'Half day', optional: 'Restricted holiday',
   date: 'Date', name: 'Name', location: 'Location',
 };
 const typeLabel = (code: string) => LEAVE_TYPES.find((t) => t.code === code)?.label ?? code;
