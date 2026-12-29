@@ -15,5 +15,6 @@ const auditLogSchema = new Schema({
 });
 
 auditLogSchema.index({ requestId: 1, at: 1 });
+auditLogSchema.index({ at: -1 });
 
 export const AuditLog = model('AuditLog', auditLogSchema);

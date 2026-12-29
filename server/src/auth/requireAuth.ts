@@ -3,6 +3,7 @@ import { clerkClient, getAuth } from '@clerk/express';
 import { AppError } from '../domain/errors.js';
 import { User } from '../models/User.js';
 import { claimInvite } from '../services/inviteService.js';
+import { can, type Permission } from '../domain/permissions.js';
 import type { CurrentUser, Role } from './user.js';
 
 const CACHE_MS = 30_000;
@@ -35,9 +36,9 @@ async function loadUser(clerkId: string): Promise<CurrentUser> {
   const hit = cache.get(clerkId);
   if (hit && hit.until > Date.now()) return hit.user;
 
-  let doc = await User.findOne({ clerkId }).lean();
-  if (!doc) doc = (await createFromClerk(clerkId)).toObject();
+  const doc = (await User.findOne({ clerkId }).lean()) ?? (await createFromClerk(clerkId));
 
+  if (doc.active === false) throw new AppError('ACCOUNT_DEACTIVATED', 403, 'Your Vista account has been deactivated. Please contact your admin if this is a mistake.');
   const user = toCurrentUser(doc);
   cache.set(clerkId, { user, until: Date.now() + CACHE_MS });
   return user;
@@ -85,13 +86,14 @@ export function toCurrentUser(doc: { clerkId: string; name: string; email: strin
     location: doc.location ?? '',
     managerId: doc.managerId ?? null,
     hodId: doc.hodId ?? null,
-    avatarSeed: doc.email || doc.clerkId,
+    avatarSeed: doc.clerkId,
   };
 }
 
-export function requireRole(...roles: Role[]) {
+/** Checks the permission table in domain/permissions.ts, the only place roles are mapped to abilities. */
+export function requirePermission(permission: Permission) {
   return (req: Request, _res: Response, next: NextFunction) => {
-    if (!req.user || !roles.includes(req.user.role)) {
+    if (!req.user || !can(req.user.role, permission)) {
       throw new AppError('FORBIDDEN', 403, "You don't have access to this page.");
     }
     next();

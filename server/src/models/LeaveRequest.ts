@@ -1,7 +1,7 @@
 import { Schema, model, type InferSchemaType, Types } from 'mongoose';
 import { LEAVE_TYPE_CODES } from '../domain/leaveTypes.js';
 
-const STATUSES = ['PENDING_MANAGER', 'PENDING_HOD', 'INFO_REQUESTED', 'APPROVED', 'REJECTED', 'CANCELLED'];
+const STATUSES = ['PENDING_MANAGER', 'PENDING_HOD', 'INFO_REQUESTED', 'APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED'];
 
 const leaveRequestSchema = new Schema(
   {
@@ -25,6 +25,14 @@ const leaveRequestSchema = new Schema(
     stage: { type: String, enum: ['MANAGER', 'HOD'], required: true },
     /** Latest approver comment, shown on the employee's list. Full history lives in AuditLog. */
     lastComment: { type: String, default: '' },
+    /** Working days per calendar year, for leave that crosses New Year. Older requests don't have it. */
+    yearSplit: { type: [{ _id: false, year: Number, days: Number }], default: [] },
+    /** Weekday holidays inside the range when it was submitted. */
+    holidays: { type: [{ _id: false, date: String, name: String }], default: [] },
+    /** When the request reached the person it is waiting for now; drives waiting time and SLA. */
+    stageSince: { type: Date, default: () => new Date() },
+    escalatedAt: { type: Date, default: null },
+    lastReminderAt: { type: Date, default: null },
     /** Optimistic-locking counter: every state change must match the version it read. */
     version: { type: Number, default: 0 },
   },
@@ -33,7 +41,15 @@ const leaveRequestSchema = new Schema(
 
 leaveRequestSchema.index({ employeeId: 1, fromDate: -1 });
 leaveRequestSchema.index({ managerId: 1, status: 1 });
+leaveRequestSchema.index({ status: 1, fromDate: 1 });
 leaveRequestSchema.index({ hodId: 1, status: 1 });
 
-export type LeaveRequestDoc = InferSchemaType<typeof leaveRequestSchema> & { _id: Types.ObjectId };
+type Fields = InferSchemaType<typeof leaveRequestSchema>;
+/** A plain (lean) leave request. */
+export type LeaveRequestDoc = Omit<Fields, 'yearSplit' | 'holidays' | 'documentIds'> & {
+  _id: Types.ObjectId;
+  documentIds: Types.ObjectId[];
+  yearSplit: { year: number; days: number }[];
+  holidays: { date: string; name: string }[];
+};
 export const LeaveRequest = model('LeaveRequest', leaveRequestSchema);

@@ -33,6 +33,8 @@ beforeAll(async () => { mongo = await MongoMemoryServer.create(); await mongoose
 afterAll(async () => { await mongoose.disconnect(); await mongo.stop(); });
 beforeEach(async () => {
   await mongoose.connection.db!.dropDatabase();
+  const y = orgToday().getUTCFullYear();
+  await Settings.create({ _id: 'org', holidayYears: [y, y + 1] }); // no public holidays in these tests
   for (const p of Object.values(people)) {
     await User.create({ clerkId: p.id, name: p.name, email: p.email, role: p.role as 'EMPLOYEE', employeeCode: p.employeeCode, department: 'Eng', managerId: p.managerId, hodId: p.hodId });
   }
@@ -66,8 +68,7 @@ describe('invariants', () => {
     const a = await request(app).post('/api/leaves').set(as('emp')).send({ leaveType: 'CASUAL', fromDate: d(0), toDate: d(2), reason: 'Trip A' });
     const b = await request(app).post('/api/leaves').set(as('emp')).send({ leaveType: 'CASUAL', fromDate: d(7), toDate: d(9), reason: 'Trip B' });
     expect([a.status, b.status]).toEqual([201, 201]); // 3 + 3 = full 6-day quota, reserved at submit
-    await Settings.create({ _id: 'org', quotas: { CASUAL: 4 } }); // HR lowers the quota afterwards
-    await new Promise((r) => setTimeout(r, 16_000)); // let the 15 s policy cache expire
+    await Settings.updateOne({ _id: 'org' }, { $set: { quotas: { CASUAL: 4 } } }); // HR lowers the quota afterwards
     const [ra, rb] = await Promise.all([
       request(app).post(`/api/approvals/${a.body._id}/actions`).set(as('mgr')).send({ action: 'APPROVE' }),
       request(app).post(`/api/approvals/${b.body._id}/actions`).set(as('mgr')).send({ action: 'APPROVE' }),
@@ -75,5 +76,5 @@ describe('invariants', () => {
     const approvedDays = (await LeaveRequest.find({ employeeId: 'emp', status: 'APPROVED' }).lean()).reduce((n, x) => n + x.workingDays, 0);
     expect(approvedDays).toBeLessThanOrEqual(4);
     expect([ra.status, rb.status].filter((s) => s === 200).length).toBeLessThanOrEqual(1);
-  }, 30_000);
+  });
 });

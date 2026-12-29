@@ -2,7 +2,10 @@ import { LeaveRequest } from '../models/LeaveRequest.js';
 import { User } from '../models/User.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { LEAVE_TYPES } from '../domain/leaveTypes.js';
-import { addDays, todayUtc } from '../domain/dates.js';
+import { visiblePeople } from './peopleService.js';
+import { upcomingHolidays } from './upcomingHolidays.js';
+import { addDays, formatDay, todayUtc } from '../domain/dates.js';
+import { isDemoAddress } from '../domain/demo.js';
 import type { CurrentUser } from '../auth/user.js';
 
 /**
@@ -11,7 +14,7 @@ import type { CurrentUser } from '../auth/user.js';
  */
 export async function dashboard(user: CurrentUser) {
   const scope = user.role === 'MANAGER' ? { managerId: user.id } : {};
-  const people = await User.find(user.role === 'MANAGER' ? { managerId: user.id } : { role: { $in: ['EMPLOYEE', 'MANAGER'] } })
+  const people = await User.find({ active: { $ne: false }, ...(user.role === 'MANAGER' ? { managerId: user.id } : { role: { $in: ['EMPLOYEE', 'MANAGER', 'ADMIN'] }, ...visiblePeople(user) }) })
     .select('clerkId name email role department')
     .sort({ name: 1 })
     .lean();
@@ -20,12 +23,13 @@ export async function dashboard(user: CurrentUser) {
   const today = todayUtc();
   const in7 = addDays(today, 7);
   const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+  const nextMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1));
   const yearStart = new Date(Date.UTC(today.getUTCFullYear(), 0, 1));
   const base = { ...scope, employeeId: { $in: ids } };
 
   const [pending, approvedThisMonth, byType, byStatus, current, upcoming] = await Promise.all([
     LeaveRequest.countDocuments({ ...base, status: { $in: ['PENDING_MANAGER', 'PENDING_HOD', 'INFO_REQUESTED'] } }),
-    LeaveRequest.countDocuments({ ...base, status: 'APPROVED', fromDate: { $gte: monthStart } }),
+    LeaveRequest.countDocuments({ ...base, status: 'APPROVED', fromDate: { $gte: monthStart, $lt: nextMonth } }),
     LeaveRequest.aggregate([
       { $match: { ...base, status: 'APPROVED', fromDate: { $gte: yearStart } } },
       { $group: { _id: '$leaveType', days: { $sum: '$workingDays' }, requests: { $sum: 1 } } },
@@ -47,7 +51,7 @@ export async function dashboard(user: CurrentUser) {
     };
   });
 
-  const approvers = user.role === 'MANAGER' ? [] : await approverActivity(yearStart);
+  const approvers = user.role === 'MANAGER' ? [] : await approverActivity(yearStart, user);
 
   return {
     approvers,
@@ -56,6 +60,9 @@ export async function dashboard(user: CurrentUser) {
     onLeaveToday: current.length,
     pending,
     approvedThisMonth,
+    monthStart: formatDay(monthStart),
+    monthEnd: formatDay(addDays(nextMonth, -1)),
+    holidays: await upcomingHolidays(user, today),
     byType: LEAVE_TYPES.map((t) => {
       const row = byType.find((b) => b._id === t.code);
       return { code: t.code, label: t.label, days: row?.days ?? 0, requests: row?.requests ?? 0 };
@@ -72,8 +79,10 @@ const DECISIONS = { APPROVED_BY_MANAGER: 'approved', APPROVED: 'approved', REJEC
  * Who decides, how often and how fast. Built from the audit log: for every decision we measure
  * the time since the previous event on that request (submitted, or the employee's reply).
  */
-async function approverActivity(since: Date) {
-  const logs = await AuditLog.find({ requestId: { $ne: null }, at: { $gte: since } })
+const WORKFLOW_EVENTS = [...Object.keys(DECISIONS), 'SUBMITTED', 'EDITED', 'INFO_PROVIDED'];
+
+async function approverActivity(since: Date, viewer: CurrentUser) {
+  const logs = await AuditLog.find({ requestId: { $ne: null }, action: { $in: WORKFLOW_EVENTS }, at: { $gte: since } })
     .select('requestId actorId actorName actorRole action at')
     .sort({ requestId: 1, at: 1 })
     .lean();
@@ -93,8 +102,9 @@ async function approverActivity(since: Date) {
     }
     lastAt = at;
   }
-  const emails = new Map((await User.find({ clerkId: { $in: [...stats.keys()] } }).select('clerkId email role').lean()).map((u) => [u.clerkId, u]));
+  const emails = new Map((await User.find({ ...visiblePeople(viewer), clerkId: { $in: [...stats.keys()] } }).select('clerkId email role').lean()).map((u) => [u.clerkId, u]));
   return [...stats.values()]
+    .filter((r) => emails.has(r.id) || !isDemoAddress(viewer.email))
     .map((r) => {
       const total = r.approved + r.rejected;
       return {

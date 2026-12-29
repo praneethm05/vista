@@ -3,6 +3,7 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createApp } from '../createApp.js';
+import { Settings } from '../models/Settings.js';
 import { User } from '../models/User.js';
 import { addDays, formatDay, todayUtc } from '../domain/dates.js';
 
@@ -31,6 +32,8 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await mongoose.connection.db!.dropDatabase();
+  const y = todayUtc().getUTCFullYear();
+  await Settings.create({ _id: 'org', holidayYears: [y, y + 1] }); // no public holidays in these tests
 });
 
 async function uploadDoc(user: keyof typeof users) {
@@ -79,8 +82,8 @@ describe('leave API', () => {
     // The manager (approver) can open the document.
     expect((await request(app).get(`/api/documents/${docId}`).set(as('mgr'))).status).toBe(200);
 
-    const me = await request(app).get('/api/me').set(as('emp'));
-    expect(me.body.balances.find((b: { code: string }) => b.code === 'ANNUAL')).toMatchObject({ used: 5, available: 13 });
+    const balances = await request(app).get(`/api/balances?year=${monday.getUTCFullYear()}`).set(as('emp'));
+    expect(balances.body.find((b: { code: string }) => b.code === 'ANNUAL')).toMatchObject({ used: 5, available: 13 });
   });
 
   it('blocks overlapping requests with 409', async () => {

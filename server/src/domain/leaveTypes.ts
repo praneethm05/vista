@@ -35,7 +35,11 @@ export function getLeaveType(code: LeaveTypeCode): LeaveType {
   return type;
 }
 
-/** The assignment's strict rule: more than 3 consecutive days → documents + Manager AND HOD approval. */
+/**
+ * The assignment's strict rule: more than 3 consecutive days → documents + Manager AND HOD approval.
+ * "Consecutive days" is the calendar span, weekends and holidays included: Thu → Mon is 5 days
+ * even though it uses 3 days of leave. The Apply screen explains this whenever the two differ.
+ */
 export const LONG_LEAVE_THRESHOLD_DAYS = 3;
 
 export function isLongLeave(calendarDayCount: number, threshold = LONG_LEAVE_THRESHOLD_DAYS): boolean {

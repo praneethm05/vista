@@ -11,6 +11,9 @@ import { metaRouter } from './routes/meta.js';
 import { teamRouter } from './routes/team.js';
 import { adminRouter } from './routes/admin.js';
 import { profileRouter } from './routes/profile.js';
+import { notificationsRouter } from './routes/notifications.js';
+import { cronRouter } from './routes/cron.js';
+import { hideEmailsFromDemo } from './middleware/demo.js';
 import { connectDb } from './db.js';
 
 export function createApp(options: { clientOrigin?: string; connect?: boolean } = {}) {
@@ -27,12 +30,14 @@ export function createApp(options: { clientOrigin?: string; connect?: boolean } 
       next();
     });
   }
+  app.use('/api/cron', cronRouter);
   if (process.env.NODE_ENV !== 'test') app.use(clerkMiddleware());
-  app.use('/api', requireAuth);
+  app.use('/api', requireAuth, hideEmailsFromDemo);
   app.use('/api', metaRouter);
   app.use('/api/leaves', leavesRouter);
   app.use('/api/approvals', approvalsRouter);
   app.use('/api/documents', documentsRouter);
+  app.use('/api/notifications', notificationsRouter);
   app.use('/api/team', teamRouter);
   app.use('/api', adminRouter);
   app.use('/api', profileRouter);

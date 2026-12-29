@@ -10,6 +10,7 @@ import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createApp } from '../createApp.js';
+import { Settings } from '../models/Settings.js';
 import { User } from '../models/User.js';
 import { LeaveRequest } from '../models/LeaveRequest.js';
 import { AuditLog } from '../models/AuditLog.js';
@@ -64,6 +65,10 @@ names.forEach((n, i) => {
 for (const p of Object.values(people)) {
   await User.create({ clerkId: p.id, name: p.name, email: p.email, role: p.role, employeeCode: p.employeeCode, department: p.department, managerId: p.managerId, hodId: p.hodId });
 }
+
+// The scenarios count plain Mon–Fri days, so public holidays are switched off here (they have their own tests).
+const thisYear = todayUtc().getUTCFullYear();
+await Settings.create({ _id: 'org', holidayYears: [thisYear - 1, thisYear, thisYear + 1] });
 
 // ── 1. Everyday usage: short leave, manager approves ─────────────────────────
 const shortIds: string[] = [];
@@ -204,8 +209,8 @@ results.push({ area: 'Org', scenario: "Isha's second-level approver becomes Kabi
 // ── 10. Year boundary ────────────────────────────────────────────────────────
 const y = todayUtc().getUTCFullYear();
 const yb = await apply('e-yash', { leaveType: 'ANNUAL', fromDate: `${y}-12-28`, toDate: `${y + 1}-01-01`, reason: 'New year trip', documentIds: [await doc('e-yash')] });
-const ybMe = await request(app).get('/api/me').set(as('e-yash'));
-const ybPending = ybMe.body.balances.find((b: { code: string }) => b.code === 'ANNUAL').pending;
+const ybMe = await request(app).get(`/api/balances?year=${y}`).set(as('e-yash'));
+const ybPending = ybMe.body.find((b: { code: string }) => b.code === 'ANNUAL').pending;
 
 // ── Report ───────────────────────────────────────────────────────────────────
 const statusCounts = await LeaveRequest.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]);
@@ -236,13 +241,13 @@ const lines = [
   '## Bugs this simulation found (now fixed)',
   '',
   '1. **Balance checked against the wrong year.** Leave applied now for next March was checked against this year\'s quota, so next year\'s quota was never enforced. Fix: check the quota of the year the leave starts in (submit and final approval).',
-  '2. **Double-click created duplicate requests.** The overlap check and the insert were separate steps, so 3 simultaneous submits created 3 requests. Fix: a per-employee MongoDB lock (unique `_id` + TTL), so one wins and the others get `409 IN_PROGRESS`. It works across serverless instances.',
+  '2. **Double-click created duplicate requests.** The overlap check and the insert were separate steps, so 3 simultaneous submits created 3 requests. Fix: a per-employee MongoDB lock (unique `_id` + TTL), so one wins and the others get `409`. It works across serverless instances.',
   '',
   '## Insights',
   '',
   '- **The ">3 consecutive days" rule counts calendar days**, so Fri→Mon (only 2 working days) still needs a document and HOD approval. That matches the brief\'s wording, but HR may prefer working days. It is one constant to change.',
   '- **Managers\' long leave needs one approval**: their manager *is* the HOD (Admin), so a second step would only repeat itself.',
-  '- **Leave that crosses the year end is charged to the starting year.** A real system would split it per year.',
+  '- **Leave that crosses the year end is split**: each year pays for the days that fall in it.',
   '- **The team-clash hint matters**: in a busy week (Diwali), approvers immediately see who else is already off.',
   '- **Access is hidden, not refused**: requests from another team return 404, so nobody can probe which IDs exist.',
   '- **Most traffic is short casual leave approved in one step.** The approval queue (cards + "needs HOD" tags) is the screen managers live in.',

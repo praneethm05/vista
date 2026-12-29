@@ -17,6 +17,10 @@ const userSchema = new Schema(
     location: { type: String, default: '' },
     managerId: { type: String, default: null, index: true },
     hodId: { type: String, default: null },
+    /** Deactivated people cannot sign in; their history stays. */
+    active: { type: Boolean, default: true },
+    /** Email on/off per notification group. In-app notifications are always on. */
+    emailPrefs: { type: Map, of: Boolean, default: {} },
   },
   { timestamps: true },
 );

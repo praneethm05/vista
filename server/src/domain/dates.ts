@@ -26,16 +26,55 @@ export function calendarDays(from: Date, to: Date): number {
   return Math.round((to.getTime() - from.getTime()) / DAY_MS) + 1;
 }
 
-/** Inclusive count of Mon–Fri days. This is what gets deducted from the balance. */
-export function workingDays(from: Date, to: Date): number {
-  let count = 0;
-  for (let t = from.getTime(); t <= to.getTime(); t += DAY_MS) {
-    const weekday = new Date(t).getUTCDay();
-    if (weekday !== 0 && weekday !== 6) count++;
-  }
-  return count;
-}
-
 export function addDays(date: Date, days: number): Date {
   return new Date(date.getTime() + days * DAY_MS);
+}
+
+export const isWeekend = (date: Date) => date.getUTCDay() === 0 || date.getUTCDay() === 6;
+
+/** Days as "YYYY-MM-DD" → holiday name. */
+export type HolidayMap = ReadonlyMap<string, string>;
+const NO_HOLIDAYS: HolidayMap = new Map();
+
+export interface DayBreakdown {
+  calendar: number;
+  working: number;
+  weekend: number;
+  /** Holidays that fall on a weekday: these are what the holiday calendar saves the employee. */
+  holidays: { date: string; name: string }[];
+  /** Working days per calendar year, so leave over New Year uses each year's own quota. */
+  byYear: { year: number; days: number }[];
+}
+
+/** The one place that decides which days of a range use leave: Mon–Fri, minus public holidays. */
+export function breakdown(from: Date, to: Date, holidays: HolidayMap = NO_HOLIDAYS): DayBreakdown {
+  const result: DayBreakdown = { calendar: calendarDays(from, to), working: 0, weekend: 0, holidays: [], byYear: [] };
+  for (let day = from; day <= to; day = addDays(day, 1)) {
+    const holiday = holidays.get(formatDay(day));
+    if (isWeekend(day)) result.weekend++;
+    else if (holiday) result.holidays.push({ date: formatDay(day), name: holiday });
+    else {
+      result.working++;
+      const year = day.getUTCFullYear();
+      const last = result.byYear.at(-1);
+      if (last?.year === year) last.days++;
+      else result.byYear.push({ year, days: 1 });
+    }
+  }
+  return result;
+}
+
+/** Inclusive count of working days. This is what gets deducted from the balance. */
+export function workingDays(from: Date, to: Date, holidays: HolidayMap = NO_HOLIDAYS): number {
+  return breakdown(from, to, holidays).working;
+}
+
+/** The date `count` working days after `from` (used for "expected decision by"). */
+export function addWorkingDays(from: Date, count: number, holidays: HolidayMap = NO_HOLIDAYS): Date {
+  let day = from;
+  while (count > 0) {
+    day = addDays(day, 1);
+    if (!isWeekend(day) && !holidays.has(formatDay(day))) count--;
+  }
+  return day;
 }

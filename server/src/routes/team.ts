@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireRole } from '../auth/requireAuth.js';
+import { requirePermission } from '../auth/requireAuth.js';
 import * as team from '../services/teamService.js';
 
 export const teamRouter = Router();
@@ -22,7 +22,7 @@ teamRouter.post('/join-request', async (req, res) => {
   res.status(201).json(await team.requestToJoin(req.user!, input.managerId, input.message));
 });
 
-teamRouter.get('/requests', requireRole('MANAGER'), async (req, res) => {
+teamRouter.get('/requests', requirePermission('team.manage'), async (req, res) => {
   res.json(await team.inbox(req.user!));
 });
 
@@ -30,11 +30,11 @@ const decisionSchema = z.object({
   decision: z.enum(['ACCEPT', 'REJECT'], { error: 'Choose accept or reject.' }),
   comment: z.string().trim().max(300).optional().default(''),
 });
-teamRouter.post('/requests/:id/decision', requireRole('MANAGER'), async (req, res) => {
+teamRouter.post('/requests/:id/decision', requirePermission('team.manage'), async (req, res) => {
   const input = decisionSchema.parse(req.body);
   res.json(await team.decide(req.user!, String(req.params.id), input.decision, input.comment));
 });
 
-teamRouter.get('/members', requireRole('MANAGER', 'ADMIN', 'SYSADMIN'), async (req, res) => {
-  res.json(req.user!.role !== 'MANAGER' ? await team.allUsers() : await team.myTeam(req.user!));
+teamRouter.get('/members', requirePermission('dashboard.view'), async (req, res) => {
+  res.json(req.user!.role !== 'MANAGER' ? await team.allUsers(req.user!) : await team.myTeam(req.user!));
 });

@@ -1,24 +1,56 @@
 import { LeaveRequest, type LeaveRequestDoc } from '../models/LeaveRequest.js';
-import { ACTIVE_STATUSES, transition } from '../domain/workflow.js';
-import type { ActionInput } from '../domain/schemas.js';
+import { ACTIVE_STATUSES, OPEN_STATUSES, canOverride, transition } from '../domain/workflow.js';
+import type { ActionInput, ApprovalQuery } from '../domain/schemas.js';
+import { AppError } from '../domain/errors.js';
+import { parseDay } from '../domain/dates.js';
 import type { CurrentUser } from '../auth/user.js';
 import { getBalances } from './balanceService.js';
 import { record } from './auditService.js';
 import { applyTransition, assertBalance, getVisible } from './leaveService.js';
 import * as notify from '../mail/notifications.js';
-import { withLock } from './lockService.js';
+import { withEmployeeLock } from './lockService.js';
+import { withProgress } from './progressService.js';
 
 const ACTION_TO_AUDIT = { APPROVE: 'APPROVED', REJECT: 'REJECTED', REQUEST_INFO: 'INFO_REQUESTED' } as const;
+const SORTS = {
+  urgent: { fromDate: 1, _id: 1 },
+  start: { fromDate: -1, _id: -1 },
+  newest: { createdAt: -1, _id: -1 },
+  waiting: { stageSince: 1, _id: 1 },
+} as const;
 
-/** Everything waiting on this approver: manager stage for their reports, HOD stage for their department. */
-export async function queue(user: CurrentUser, scope: 'pending' | 'all' = 'pending') {
-  const mine = [{ managerId: user.id }, { hodId: user.id }];
-  const filter =
-    scope === 'pending'
-      ? { $or: [{ managerId: user.id, status: 'PENDING_MANAGER' }, { hodId: user.id, status: 'PENDING_HOD' }] }
-      : { $or: mine, employeeId: { $ne: user.id } };
-  const requests = await LeaveRequest.find(filter).sort({ fromDate: 1 }).limit(200).lean();
-  return Promise.all(requests.map((r) => withInsights(r as LeaveRequestDoc)));
+export const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const waitingOn = (id: string) => ({
+  $or: [
+    { managerId: id, status: 'PENDING_MANAGER' },
+    { hodId: id, status: 'PENDING_HOD' },
+    { hodId: id, status: 'PENDING_MANAGER', escalatedAt: { $ne: null } },
+  ],
+});
+
+/** One page of requests for this approver: what needs their decision, or everything they can see. */
+export async function queue(user: CurrentUser, query: ApprovalQuery) {
+  const base = query.scope === 'pending' ? waitingOn(user.id) : { $or: [{ managerId: user.id }, { hodId: user.id }] };
+  const own = { employeeId: { $ne: user.id } };
+  const filter: Record<string, unknown> = { ...base, ...own };
+  if (query.q) filter.employeeName = new RegExp(escapeRegex(query.q), 'i');
+  if (query.type) filter.leaveType = query.type;
+  if (query.team) filter.department = query.team;
+  // Dates match any leave that touches the chosen period.
+  if (query.from) filter.toDate = { $gte: parseDay(query.from) };
+  if (query.to) filter.fromDate = { $lte: parseDay(query.to) };
+  if (query.status) filter.$and = [{ status: { $in: query.status === 'OPEN' ? OPEN_STATUSES : query.status.split(',') } }];
+
+  const sort = SORTS[query.sort ?? (query.scope === 'pending' ? 'urgent' : 'newest')];
+  const [requests, total, teams, waiting] = await Promise.all([
+    LeaveRequest.find(filter).sort(sort).skip((query.page - 1) * query.pageSize).limit(query.pageSize).lean(),
+    LeaveRequest.countDocuments(filter),
+    LeaveRequest.distinct('department', { ...base, ...own }),
+    LeaveRequest.countDocuments({ ...waitingOn(user.id), ...own }),
+  ]);
+  const items = await Promise.all((await withProgress(requests as unknown as LeaveRequestDoc[])).map((r) => withInsights(r, user)));
+  return { items, total, page: query.page, pageSize: query.pageSize, teams: teams.filter(Boolean).sort(), waiting };
 }
 
 /**
@@ -26,7 +58,7 @@ export async function queue(user: CurrentUser, scope: 'pending' | 'all' = 'pendi
  * - balance after approval
  * - teammates (same manager) already off on overlapping dates
  */
-export async function withInsights(request: LeaveRequestDoc) {
+export async function withInsights<T extends LeaveRequestDoc>(request: T, user: CurrentUser) {
   const [balances, clashes] = await Promise.all([
     getBalances(request.employeeId, new Date(request.fromDate).getUTCFullYear()),
     LeaveRequest.find({
@@ -41,32 +73,31 @@ export async function withInsights(request: LeaveRequestDoc) {
       .lean(),
   ]);
   const balance = balances.find((b) => b.code === request.leaveType);
+  const after = balance?.available ?? null; // pending already includes this request
+  const myTurn = (request.status === 'PENDING_MANAGER' && request.managerId === user.id) || (request.status === 'PENDING_HOD' && request.hodId === user.id);
   return {
     ...request,
-    insights: {
-      balance: balance ?? null,
-      // Pending already includes this request, so "after" = available as it stands.
-      balanceAfterApproval: balance?.available ?? null,
-      teamClashes: clashes,
-    },
+    insights: { balance: balance ?? null, balanceAfterApproval: after, teamClashes: clashes },
+    myTurn,
+    canOverride: canOverride(request as never, user.id),
+    /** Nothing to read or weigh up: short, no document, nobody else off, enough balance. */
+    quickApprove: myTurn && request.status === 'PENDING_MANAGER' && !request.requiresHod
+      && request.documentIds.length === 0 && clashes.length === 0 && (after === null || after >= 0),
   };
 }
 
 export async function act(user: CurrentUser, id: string, input: ActionInput) {
-  const request = await getVisible(user, id);
-  // Final approvals for the same employee run one at a time, so two can't both pass the balance check.
-  return withLock(`balance:${request.employeeId}`, () => actUnlocked(user, id, input));
+  const { employeeId } = await getVisible(user, id);
+  // Decisions for the same employee run one at a time, so two can't both pass the balance check.
+  return withEmployeeLock(employeeId, () => actUnlocked(user, id, input));
 }
 
 async function actUnlocked(user: CurrentUser, id: string, input: ActionInput) {
   const request = await getVisible(user, id);
-  const next = transition(request as never, input.action, user, input.comment);
+  const next = transition(request as never, input.action, user, input.comment, undefined, input.override);
+  if (next.status === 'APPROVED') await assertBalance(request);
 
-  if (next.status === 'APPROVED') {
-    // Re-check at approval time: other leave may have been approved since this was submitted.
-    await assertBalance(request.employeeId, request.leaveType, request.workingDays, new Date(request.fromDate).getUTCFullYear(), request);
-  }
-
+  const override = user.id !== (request.status === 'PENDING_HOD' ? request.hodId : request.managerId);
   const updated = await applyTransition(request, next, { lastComment: input.comment });
   await record(user, {
     requestId: request._id,
@@ -74,7 +105,27 @@ async function actUnlocked(user: CurrentUser, id: string, input: ActionInput) {
     fromStatus: request.status,
     toStatus: next.status,
     comment: input.comment,
+    meta: override ? { override: true } : {},
   });
-  await notify.leaveDecided(updated as LeaveRequestDoc, user.name, input.comment);
+  await notify.leaveDecided(updated as unknown as LeaveRequestDoc, user.name, input.comment);
   return updated;
+}
+
+/** Approve several simple requests at once. Each one is checked again here; anything that needs a look is skipped. */
+export async function bulkApprove(user: CurrentUser, ids: string[]) {
+  const results: { id: string; ok: boolean; employeeName?: string; message?: string }[] = [];
+  for (const id of ids) {
+    let employeeName: string | undefined;
+    try {
+      const request = await getVisible(user, id);
+      employeeName = request.employeeName;
+      if (!(await withInsights(request, user)).quickApprove) throw new AppError('NEEDS_REVIEW', 409, 'Open this one to review it before deciding.');
+      await act(user, id, { action: 'APPROVE', comment: '', override: false });
+      results.push({ id, ok: true, employeeName });
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err;
+      results.push({ id, ok: false, employeeName, message: err.message });
+    }
+  }
+  return { results };
 }

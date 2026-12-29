@@ -3,7 +3,7 @@ import { Schema, model } from 'mongoose';
 /** "So-and-so wants to join your team": created by an employee, decided by the manager. */
 const teamRequestSchema = new Schema(
   {
-    employeeId: { type: String, required: true, index: true },
+    employeeId: { type: String, required: true },
     employeeName: { type: String, required: true },
     employeeEmail: { type: String, required: true },
     managerId: { type: String, required: true },
@@ -16,6 +16,7 @@ const teamRequestSchema = new Schema(
 
 teamRequestSchema.index({ managerId: 1, status: 1 });
 // At most one pending request per employee, enforced by the database itself.
-teamRequestSchema.index({ employeeId: 1 }, { unique: true, partialFilterExpression: { status: 'PENDING' } });
+// It needs its own name: with the default one it clashed with a plain index on the same field and was never created.
+teamRequestSchema.index({ employeeId: 1 }, { name: 'one_pending_per_employee', unique: true, partialFilterExpression: { status: 'PENDING' } });
 
 export const TeamRequest = model('TeamRequest', teamRequestSchema);

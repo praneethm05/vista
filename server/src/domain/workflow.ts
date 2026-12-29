@@ -9,11 +9,16 @@ import { AppError } from './errors.js';
  *   any pending ─reject─► REJECTED
  *   any pending ─request info─► INFO_REQUESTED ─employee responds─► back to the stage that asked
  *   any pending / INFO_REQUESTED ─employee cancels─► CANCELLED
+ *   any pending / INFO_REQUESTED ─employee edits─► PENDING_MANAGER   (approval starts again)
+ *   any pending / INFO_REQUESTED ─start date passes undecided─► EXPIRED   (see lifecycleService)
+ *
+ * Override: the HOD may decide at the manager stage only after the request was escalated to them,
+ * only by asking for it explicitly, and only with a comment.
  */
 export type Status =
-  | 'PENDING_MANAGER' | 'PENDING_HOD' | 'INFO_REQUESTED' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+  | 'PENDING_MANAGER' | 'PENDING_HOD' | 'INFO_REQUESTED' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'EXPIRED';
 export type Stage = 'MANAGER' | 'HOD';
-export type Action = 'APPROVE' | 'REJECT' | 'REQUEST_INFO' | 'RESPOND' | 'CANCEL';
+export type Action = 'APPROVE' | 'REJECT' | 'REQUEST_INFO' | 'RESPOND' | 'CANCEL' | 'EDIT';
 export const APPROVER_ACTIONS = ['APPROVE', 'REJECT', 'REQUEST_INFO'] as const;
 
 export const OPEN_STATUSES: Status[] = ['PENDING_MANAGER', 'PENDING_HOD', 'INFO_REQUESTED'];
@@ -27,6 +32,8 @@ export interface WorkflowRequest {
   requiresHod: boolean;
   status: Status;
   stage: Stage;
+  /** Set when the manager did not decide in time. This is what gives the HOD the right to override. */
+  escalatedAt?: Date | string | null;
 }
 
 export interface Actor {
@@ -50,10 +57,12 @@ export function transition(
   actor: Actor,
   comment?: string,
   cancelContext?: CancelContext,
+  override = false,
 ): Transition {
   if (action === 'CANCEL') return cancel(request, actor, cancelContext);
   if (action === 'RESPOND') return respond(request, actor);
-  return decide(request, action, actor, comment);
+  if (action === 'EDIT') return edit(request, actor);
+  return decide(request, action, actor, comment, override);
 }
 
 function cancel(request: WorkflowRequest, actor: Actor, ctx?: CancelContext): Transition {
@@ -73,6 +82,22 @@ function cancel(request: WorkflowRequest, actor: Actor, ctx?: CancelContext): Tr
   return { status: 'CANCELLED', stage: request.stage };
 }
 
+function edit(request: WorkflowRequest, actor: Actor): Transition {
+  if (actor.id !== request.employeeId) {
+    throw new AppError('FORBIDDEN', 403, 'Only the employee who applied can edit this request.');
+  }
+  if (!OPEN_STATUSES.includes(request.status)) {
+    throw new AppError('NOT_EDITABLE', 409, `This request is already ${label(request.status)} and can no longer be edited.`);
+  }
+  return { status: 'PENDING_MANAGER', stage: 'MANAGER' };
+}
+
+/** May this person step in for the manager? Only the HOD, and only once the request was escalated. */
+export function canOverride(request: WorkflowRequest, actorId: string): boolean {
+  return request.status === 'PENDING_MANAGER' && !!request.escalatedAt
+    && actorId === request.hodId && actorId !== request.managerId && actorId !== request.employeeId;
+}
+
 function respond(request: WorkflowRequest, actor: Actor): Transition {
   if (actor.id !== request.employeeId) {
     throw new AppError('FORBIDDEN', 403, 'Only the employee who applied can respond.');
@@ -88,6 +113,7 @@ function decide(
   action: Action,
   actor: Actor,
   comment?: string,
+  override = false,
 ): Transition {
   if (actor.id === request.employeeId) {
     throw new AppError('SELF_APPROVAL', 403, 'You cannot approve or reject your own leave.');
@@ -97,8 +123,12 @@ function decide(
   if (!isPending) {
     throw new AppError('NOT_PENDING', 409, `This request is ${label(request.status)}, so there is nothing to decide right now.`);
   }
-  if (actor.id !== expectedApprover) {
+  const overriding = override && canOverride(request, actor.id);
+  if (actor.id !== expectedApprover && !overriding) {
     throw new AppError('NOT_YOUR_APPROVAL', 403, `This request is waiting for the ${request.status === 'PENDING_HOD' ? 'HOD' : 'manager'}, not you.`);
+  }
+  if (overriding && !comment?.trim()) {
+    throw new AppError('COMMENT_REQUIRED', 400, 'Please say why you are deciding instead of the manager.', { comment: 'Required' });
   }
   if ((action === 'REJECT' || action === 'REQUEST_INFO') && !comment?.trim()) {
     const verb = action === 'REJECT' ? 'rejecting' : 'asking for more information';
@@ -108,7 +138,8 @@ function decide(
   if (action === 'REJECT') return { status: 'REJECTED', stage: request.stage };
   if (action === 'REQUEST_INFO') return { status: 'INFO_REQUESTED', stage: request.stage };
 
-  // APPROVE
+  // APPROVE. An override is the HOD's own decision, so it is final.
+  if (overriding) return { status: 'APPROVED', stage: 'HOD' };
   if (request.status === 'PENDING_MANAGER' && request.requiresHod) {
     return { status: 'PENDING_HOD', stage: 'HOD' };
   }
@@ -122,6 +153,7 @@ const LABELS: Record<Status, string> = {
   APPROVED: 'approved',
   REJECTED: 'rejected',
   CANCELLED: 'cancelled',
+  EXPIRED: 'expired',
 };
 
 export function label(status: Status): string {

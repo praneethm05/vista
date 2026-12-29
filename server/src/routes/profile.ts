@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { User } from '../models/User.js';
 import { forgetUser, toCurrentUser } from '../auth/requireAuth.js';
+import { blockDemoWrites } from '../middleware/demo.js';
 import { record } from '../services/auditService.js';
 
 export const profileRouter = Router();
@@ -19,7 +20,7 @@ const profileSchema = z.object({
 });
 
 /** First-run profile (and later edits). Your own profile only; role and team are not editable here. */
-profileRouter.patch('/me', async (req, res) => {
+profileRouter.patch('/me', blockDemoWrites, async (req, res) => {
   const input = profileSchema.parse(req.body);
   const updated = await User.findOneAndUpdate({ clerkId: req.user!.id }, { $set: input }, { returnDocument: 'after' }).lean();
   forgetUser(req.user!.id);
