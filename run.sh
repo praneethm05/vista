@@ -36,6 +36,7 @@ case "${1:-run}" in
   test)
     say "Running tests (in-memory database, no keys needed)…"
     npm --prefix server test
+    npm --prefix client test
     ;;
   run)
     if command -v lsof >/dev/null 2>&1 && lsof -iTCP:4000 -sTCP:LISTEN >/dev/null 2>&1; then

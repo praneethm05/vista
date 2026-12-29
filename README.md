@@ -37,45 +37,34 @@ The demo database holds a realistic company: **22 people in 4 departments, about
 
 ## Features
 
+Every number, person, date, status and audit entry opens what is behind it. The panel is part of the address, so Back closes it and it can be shared.
+
 ### Employee
-- **Apply for leave:**
-  - 7 leave types: Earned, Sick, Casual, Wellness, Parental (gender-neutral), Bereavement, Pet adoption.
-  - **While you fill the form** you see the working-day count, weekends not counted, your **balance after this request**, and the **approval route**.
-  - **The form explains why it can't be submitted yet**: weekend-only dates, past dates, over balance, missing document.
-- **Documents** (PDF/PNG/JPG, up to 4 MB) are requested **only when the rules need them**: more than 3 days, or Wellness/Parental leave.
-- **Track** every request:
-  - colour-coded status
-  - a progress stepper (Applied → Manager → HOD → Decision)
-  - a full activity timeline with role tags
-- **Reply** to "more information" requests, with extra documents if needed.
-- **Cancel** a pending request, or **take back approved leave** up to *N* days before it starts (set by the sysadmin). The balance is restored automatically and the manager is emailed.
+- **Apply:** a calendar that shows weekends, holidays, blocked dates and leave you already have. Works with mouse, keyboard or typed dates. Half days and restricted holidays included.
+- **Before you send:** working days, named holidays, balance after, who approves and why. The form lists what is still missing.
+- **After you send:** who has it, since when and by when to expect a decision. Edit, withdraw or send a reminder.
+- **Balance explained:** every entry that led to the number, and what comes next.
+- **Plan a long weekend:** the longest breaks for the fewest leave days, with who else is off.
+- **Handover:** choose who covers, a checklist, an out-of-office text and a calendar file.
 
 ### Manager
-- **Approvals queue:** only the requests waiting on *you*. Each card shows the document count and a warning flag when teammates are already off.
-- **"Before you decide" panel:**
-  - the employee's balance after approval
-  - which teammates are already off on those dates
-  - the documents, opened securely
-- **Approve, Reject or Ask for more info.** A comment is required for the last two.
-- **My team:** accept or decline join requests and see the team members.
-- **Team dashboard:** who's out today, the next 7 days, leave by type, status breakdown.
+- **Approvals:** search, filters, sorting, deadlines, and bulk approval for simple requests only.
+- **Before you decide:** the coverage risk in a sentence, the balance after approval, and other dates to suggest in one click.
+- **Going away:** hand over your approvals for a period.
+- **Team calendar** with how many people are off each day.
 
 ### Admin · HOD
-- **Final (second-level) approval** for leave longer than 3 days.
-- **Company-wide dashboard**, including **approver activity**: for each approver, approved, rejected and asked-info counts, approval rate and **average response time**.
-- **Audit log** of everything that happened.
+- Final approval for long leave, and an explicit, audited override when a manager misses the deadline.
+- **People:** search, edit, deactivate, invite, import from CSV, departments, minimum staffing, balance changes for several people at once.
+- **Month end:** a checklist with what blocks payroll, a sign-off, and a payroll file for Excel.
+- **Holidays** per location, and dates without planned leave.
+- **Audit log** in plain words, with filters and export.
 
 ### System admin
-- **Organisation:** a searchable **team-card view** of the whole company.
-  - Click anyone to change their **role**, **manager** or **department**.
-  - **Guards:** no reporting loops, nobody reports to an employee, and a manager can't be demoted while they still have reports.
-  - Pending requests **follow** someone when they change manager.
-- **+ Add person:** pre-register a new joiner. On their first sign-in with that email, they land directly in their team, and real addresses get a welcome email.
-- **Leave policy settings, no code change needed:**
-  - long-leave threshold (default 3 days)
-  - take-back notice period
-  - yearly quota per leave type
-  - Every change is audited with before and after values.
+- **Leave policy:** limits, deadlines, quotas, monthly earning, carry-over, automatic approval. Before saving you see each change, how many people it affects and who would fall below zero.
+- **Who can do what:** the permission table the server enforces.
+
+How each rule works: [`docs/RULES.md`](docs/RULES.md).
 
 ### New joiners (self sign-up)
 1. **Profile:** full name, job title, mobile (a validated Indian number, optional), work location.
@@ -105,11 +94,13 @@ Emails are sent through **Resend** from **`vista@praneethm.dev`**, a verified cu
 | Manager approves long leave | Employee ("one step left") **and** Admin/HOD ("final approval") |
 | Approved / rejected / more info needed | Employee, with the approver's comment |
 | Employee replies with more info | The approver who asked |
+| Request edited, reminder sent, deadline missed, request expired | Whoever has to act or know |
+| Morning summary | Approvers with something waiting |
 | Approved leave taken back | Manager |
 | Join request / accepted / declined | Manager / employee |
 | Pre-registered by the sysadmin | The new joiner ("Welcome to Vista") |
 
-- **Demo and seeded accounts** (`+clerk_test@` and `@vista-demo.com`) can't receive mail, so they are **skipped and logged**. **Real accounts receive real email.**
+- **Demo and seeded accounts** (`+clerk_test@` and `@vista-demo.com`) can't receive mail, so they get a **preview in the notification centre** instead. **Real accounts receive real email**, and choose which ones under Email settings.
 - **Email never blocks the workflow:** a failure is logged and the action still succeeds.
 
 ---
@@ -154,10 +145,13 @@ npm --prefix server run seed:org
 npm run dev
 ```
 
+The deployed app also needs `CRON_SECRET` (any long random text). Vercel sends it with the nightly job that expires and escalates requests, resets the demo and sends summaries. Without it, that job does not run.
+
 | Command | What it does |
 |---|---|
 | `npm run dev` | Runs the API and the web app together |
-| `npm test` | **29 tests**: workflow, API, invariants, plus **property-based tests over 3,000 random cases** |
+| `npm test` | **114 server tests** (workflow, API, permissions per route, balances, HR, 3,000 random cases) and **40 screen tests** |
+| `npm --prefix client run budget` | Fails if the built app gets too heavy (run `npm run build` first) |
 | `npm --prefix server run simulate` | A 20-person company running **103 scenarios** (everyday use, edge cases, races) → [`docs/SIMULATION.md`](docs/SIMULATION.md) |
 | `npm run seed` / `npm --prefix server run seed:org` | Demo logins / realistic company data. Both can be re-run; real accounts are never touched |
 
@@ -183,7 +177,9 @@ PENDING_MANAGER ─approve─► APPROVED                                  (≤ 
 PENDING_MANAGER ─approve─► PENDING_HOD ─approve─► APPROVED           (> threshold: Manager + HOD)
 PENDING_*  ─reject (comment)─► REJECTED
 PENDING_*  ─ask for info (comment)─► INFO_REQUESTED ─employee replies─► same stage
-PENDING_* / INFO_REQUESTED ─employee cancels─► CANCELLED
+PENDING_* / INFO_REQUESTED ─employee withdraws─► CANCELLED
+open, start date passed (not backdatable) ─daily job─► EXPIRED
+PENDING_MANAGER, deadline missed ─daily job─► HOD may override (comment, audited)
 APPROVED ─employee takes back (≥ N days before start)─► CANCELLED
 ```
 
@@ -206,17 +202,18 @@ Full engineering review: [`docs/REVIEW.md`](docs/REVIEW.md) covers the requireme
 
 ## Docs
 - [`WALKTHROUGH.md`](WALKTHROUGH.md): a guided tour for recruiters
+- [`docs/RULES.md`](docs/RULES.md): how days, approvals, deadlines, balances and privacy work
 - [`docs/API.md`](docs/API.md): every endpoint with curl examples (paste them into Postman)
 - [`docs/SIMULATION.md`](docs/SIMULATION.md): the 20-person corporate simulation report
 - [`docs/REVIEW.md`](docs/REVIEW.md): senior engineering review
 - [`docs/PLAN.md`](docs/PLAN.md): the original plan · [`docs/problem-statement.docx`](docs/problem-statement.docx): the brief
 
 ## What I'd do next
-- **Transactions:** a Mongo transaction for status + audit, and an email outbox with retries.
-- **Leave calendar:** public holidays per location, half days, accrual and carry-forward, leave that crosses the year end split by year.
-- **Delegation:** an approver on leave hands their queue to a deputy.
-- **Testing:** Playwright end-to-end with `@clerk/testing`, axe accessibility checks, Stryker mutation testing, an OWASP ZAP scan in CI.
-- **Scale:** pre-signed S3 uploads, pagination, rate limiting, a tamper-evident (hash-chained) audit log.
+- **Chat approvals** in Slack, Teams or WhatsApp. This needs an app registered with each provider.
+- **Direct payroll connection.** Today it is a CSV file.
+- **Transactions:** status and audit in one Mongo transaction, and an email outbox with retries.
+- **Testing:** Playwright end to end with `@clerk/testing`, axe accessibility checks.
+- **Scale:** pre-signed uploads, rate limiting, a hash-chained audit log.
 
 ## How AI was used
 I used Claude Code as a pair programmer, while I owned the scope, the design and every decision.

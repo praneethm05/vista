@@ -13,6 +13,8 @@ Sources used: `docs/problem-statement.docx`, the code and its git history, and t
 
 ---
 
+> **Update, 29 December 2026.** Holidays, half days, accrual, carry-over, year split, delegation, deadlines, pagination and permission tests were added. The current rules are in [`RULES.md`](RULES.md). Results today: 114 server tests, 40 screen tests, 103 of 103 simulation scenarios. The sections below are the original review.
+
 ## 1. Requirements traceability matrix
 
 Every line of the brief is mapped to the code, the test that proves it, and a demo step.

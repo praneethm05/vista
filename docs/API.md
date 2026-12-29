@@ -59,6 +59,7 @@ PENDING_MANAGER ─approve─► PENDING_HOD ─approve─► APPROVED       (> 
 PENDING_*       ─reject──► REJECTED                              (comment required)
 PENDING_*       ─request info─► INFO_REQUESTED ─respond─► back to the same stage
 PENDING_* / INFO_REQUESTED ─cancel (employee)─► CANCELLED
+open and the start date passed (planned leave) ─daily job─► EXPIRED
 ```
 
 ---
@@ -114,7 +115,7 @@ export DOC_ID=6729f1c2a1b2c3d4e5f60718
 | Case | Status | Code |
 |---|---|---|
 | No file sent | 400 | `FILE_REQUIRED` |
-| File over 5 MB | 413 | `FILE_TOO_LARGE` |
+| File over 4 MB | 413 | `FILE_TOO_LARGE` |
 | Not PDF/PNG/JPG | 415 | `UNSUPPORTED_FILE` |
 
 ```bash
@@ -255,6 +256,8 @@ curl -s "$BASE/approvals?scope=all" -H "Authorization: Bearer $TOKEN_MGR" # ever
 - **Who sees what:**
   - **Manager:** `PENDING_MANAGER` requests from their reports.
   - **HOD:** `PENDING_HOD` requests for their department.
+- **Returns:** `{ items, total, page, pageSize, teams, waiting }`.
+- **Query:** `q`, `status` (`OPEN` or a comma list), `type`, `team`, `from`, `to`, `sort` (`urgent`, `newest`, `waiting`, `start`), `page`, `pageSize`.
 - **Insights:** each item includes `insights` to help the approver decide:
 ```json
 "insights": {
@@ -386,7 +389,8 @@ curl -s -X PATCH $BASE/org/<clerkUserId> -H "Authorization: Bearer $TOKEN_SYS" -
 ```bash
 curl -s $BASE/audit -H "Authorization: Bearer $TOKEN_HOD"
 ```
-- **Returns:** the latest 100 audit entries, newest first.
+- **Query:** `q` (person), `action`, `requestId`, `from`, `to`, `page`, `pageSize`. `GET /audit/export` takes the same and returns CSV.
+- **Returns:** `{ items, total, page, pageSize, actions }`, newest first.
 - **Each entry:** `actorName`, `actorRole`, `action`, `fromStatus`, `toStatus`, `comment` and `at`.
 - **Actions recorded:**
   - `TEAM_JOIN_REQUESTED`
@@ -401,6 +405,80 @@ curl -s $BASE/audit -H "Authorization: Bearer $TOKEN_HOD"
   - `CANCELLED`
   - `DOCUMENT_UPLOADED`
 - **Errors:** `403` for non-admin users.
+
+---
+
+## 17. Before sending: preview, edit, remind
+
+```bash
+curl -s -X POST $BASE/leaves/preview -H "$AUTH" -H "Content-Type: application/json" -d '{"leaveType":"ANNUAL","fromDate":"2027-01-25","toDate":"2027-01-27"}'
+curl -s -X PUT $BASE/leaves/$LEAVE_ID -H "$AUTH" -H "Content-Type: application/json" -d '{"leaveType":"ANNUAL","fromDate":"2027-01-27","toDate":"2027-01-27","halfDay":"FIRST","reason":"Moved"}'
+curl -s -X POST $BASE/leaves/$LEAVE_ID/remind -H "$AUTH"
+curl -s -X PUT $BASE/leaves/$LEAVE_ID/handover -H "$AUTH" -H "Content-Type: application/json" -d '{"coverId":"<id>","items":[{"text":"Share files","done":false}]}'
+```
+- **Preview returns** `days`, `conflicts`, `balances`, `requiresHod`, `routeReason`, `route`, `documentNeeded` and `problems`. An empty `problems` means the request can be sent.
+- **Errors:** `409 NOT_EDITABLE`, `429 REMINDED_RECENTLY` (one a day), `400 INVALID_COVER`.
+
+## 18. Balances, calendar, planner
+
+| Endpoint | Returns |
+|---|---|
+| `GET /balances?year=` | Balances for a year |
+| `GET /balances/:code/ledger?year=&person=` | Every entry behind a balance, and what comes next |
+| `GET /calendar?month=YYYY-MM&department=&location=` | Who is off each day, coverage, holidays, blocked dates |
+| `GET /planner` | Long-weekend ideas |
+| `GET /people/:id/profile` | A person: contact, team, balances and recent leave if you may see them |
+| `GET`, `PUT`, `DELETE /me/delegation` | Who decides for you, `{ toId, from, to }` |
+
+## 19. Approvals: override and bulk
+
+```bash
+curl -s -X POST $BASE/approvals/$LEAVE_ID/actions -H "Authorization: Bearer $TOKEN_HOD" -H "Content-Type: application/json" -d '{"action":"APPROVE","comment":"Manager is away","override":true}'
+curl -s -X POST $BASE/approvals/bulk-approve -H "Authorization: Bearer $TOKEN_MGR" -H "Content-Type: application/json" -d '{"ids":["<id>"]}'
+```
+- Without `override`, or before the manager's deadline, the HOD gets `403 NOT_YOUR_APPROVAL`.
+- Bulk returns one result per request. Those that are not simple are skipped with a message.
+- `POST /documents/:id/verify` marks a document as checked.
+
+## 20. People, holidays, departments (Admin, System admin)
+
+| Endpoint | Body or query |
+|---|---|
+| `GET /people` | `q`, `role`, `department`, `managerId`, `status` (`active`, `inactive`, `noteam`, `all`), `page` |
+| `PATCH /org/:id` | `role`, `managerId`, `department`, `joinedOn`, `active` |
+| `POST /org/import/check`, `POST /org/import` | `{ rows: [{ name, email, role, managerEmail, department, jobTitle }] }` |
+| `POST /balances/adjust` | `{ userIds, leaveType, year, days, kind, reason }`, kind `COMP_OFF`, `ENCASHMENT` or `CORRECTION` |
+| `GET`, `POST /holidays`, `PUT`, `DELETE /holidays/:id` | `{ date, name, location, optional }` |
+| `GET`, `POST /blackouts`, `DELETE /blackouts/:id` | `{ from, to, name, department }` |
+| `GET`, `POST /departments`, `PATCH`, `DELETE /departments/:name` | `{ name }` |
+| `PUT /departments/:name/staffing` | `{ minPresent }` |
+| `GET /permissions` | The permission table |
+
+Demo accounts get `403 DEMO_READ_ONLY` on every change here.
+
+## 21. Policy preview, reports, month end
+
+| Endpoint | What it does |
+|---|---|
+| `POST /settings/simulate` | Who a policy change would affect. Saves nothing |
+| `GET /reports/month?month=`, `GET /reports/month/export?month=` | Payroll days, as JSON or CSV |
+| `GET /closing?month=`, `POST /closing` | The month-end checklist, and the sign-off (`409 OPEN_ITEMS`, `409 MONTH_NOT_OVER`) |
+| `GET /stats/requests?status=&type=&from=&to=&page=` | The requests behind a dashboard number. `hidden` counts private ones |
+
+## 22. Notifications
+
+| Endpoint | What it does |
+|---|---|
+| `GET /notifications`, `POST /notifications/read` | The inbox, and marking as read (`{ ids }`, or empty for all) |
+| `GET`, `PATCH /notifications/preferences` | Which events also go out by email |
+| `GET /notifications/:id/email` | The email as it was, or would have been, sent |
+
+## 23. Nightly job
+
+```bash
+curl -s $BASE/cron/daily -H "Authorization: Bearer $CRON_SECRET"
+```
+Expires and escalates overdue requests, resets the demo and sends the morning summary. Without `CRON_SECRET` on the server it answers `503`.
 
 ---
 

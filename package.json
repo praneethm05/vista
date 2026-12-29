@@ -5,7 +5,7 @@
   "scripts": {
     "setup": "npm install && npm --prefix server install && npm --prefix client install",
     "dev": "concurrently -n api,web -c magenta,yellow \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
-    "test": "npm --prefix server test",
+    "test": "npm --prefix server test && npm --prefix client test",
     "build": "npm --prefix client run build",
     "seed": "npm --prefix server run seed"
   },
